@@ -160,3 +160,17 @@ html, body {
   .topbar, .composer-wrap, .msg-actions, .table-tools, .code-actions, .sidebar { display: none !important; }
   .app, .messages { height: auto !important; overflow: visible !important; }
 }
+
+.excel-run-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px;
+  background: #06140e; border-top: 1px solid #14532d; align-items: center;
+}
+.excel-run-btn {
+  background: #16a34a; color: #fff; border: none; border-radius: 8px;
+  padding: 7px 14px; font-size: 13px; font-weight: 700; font-family: 'Vazirmatn', sans-serif; cursor: pointer;
+}
+.excel-run-btn:active { background: #15803d; }
+.excel-err-btn {
+  background: #7f1d1d; color: #fecaca; border: 1px solid #991b1b; border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; font-family: 'Vazirmatn', sans-serif; cursor: pointer;
+}

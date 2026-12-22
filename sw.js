@@ -1,4 +1,4 @@
-const CACHE = 'gemini-amoled-v1';
+const CACHE = 'gemini-amoled-v2';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
@@ -10,7 +10,8 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET' || e.request.url.includes('generativelanguage.googleapis.com')) return;
+  const u = e.request.url;
+  if (e.request.method !== 'GET' || u.includes('googleapis.com') || u.includes('tavily.com') || u.includes('jina.ai') || u.includes('serper.dev')) return;
   e.respondWith(
     fetch(e.request).then((res) => {
       if (res && res.status === 200) {

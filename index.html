@@ -15,6 +15,7 @@
   <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js"></script>
   <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -27,7 +28,7 @@
     <button id="newChatBtn" class="primary-btn full-btn">+ گفتگوی جدید</button>
     <div id="chatList" class="chat-list"></div>
     <div class="sidebar-footer">
-      <button id="openSettingsBtn" class="secondary-btn full-btn">⚙️ تنظیمات و کلید API</button>
+      <button id="openSettingsBtn" class="secondary-btn full-btn">⚙️ تنظیمات، حافظه و سرچ</button>
     </div>
   </aside>
 
@@ -47,10 +48,10 @@
       <div id="welcomeScreen" class="welcome">
         <div class="spark">✦</div>
         <h1>آماده گفتگو</h1>
-        <p>فایل اکسل، PDF، عکس یا کد بفرستید و خروجی واقعی Excel یا متن بگیرید.</p>
+        <p>فایل اکسل اصلی (.xlsx) را پیوست کنید؛ با حفظ رنگ، کادر، فرمول و تنظیم چاپ A4 ویرایش و تحویل می‌دهد.</p>
         <div id="quickPrompts" class="chips">
-          <button class="chip" data-prompt="یک جدول اکسل نمونه برای مدیریت هزینه ماهانه بساز تا دانلود کنم.">ساخت جدول اکسل نمونه</button>
-          <button class="chip" data-prompt="این فایل اکسل پیوست‌شده را تحلیل کن، خلاصه بده و خطاهایش را پیدا کن.">تحلیل فایل اکسل</button>
+          <button class="chip" data-prompt="فایل اکسل پیوست‌شده را طبق خواسته من ویرایش کن و با استایل، فرمول و تنظیم چاپ تک‌برگی A4 برای دانلود آماده کن.">ویرایش اکسل با حفظ استایل</button>
+          <button class="chip" data-prompt="یک فایل اکسل حرفه‌ای و رنگی برای مدیریت هزینه ماهانه بساز تا دانلود کنم.">ساخت اکسل جدید</button>
         </div>
       </div>
     </section>
@@ -70,7 +71,7 @@
   <div id="settingsModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>تنظیمات Gemini API</h2>
+        <h2>تنظیمات Gemini AMOLED</h2>
         <button id="closeSettingsBtn" class="icon-btn">✕</button>
       </div>
       <div class="modal-body">
@@ -88,15 +89,15 @@
             <option value="gemini-4-carbon">gemini-4-carbon</option>
             <option value="gemini-3.8-flash">gemini-3.8-flash</option>
             <option value="gemini-3.6-flash">gemini-3.6-flash</option>
-            <option value="custom">مدل دلخواه (پایین بنویسید)</option>
+            <option value="custom">مدل دلخواه</option>
           </select>
         </label>
         <label id="customModelWrap" class="hidden">نام دقیق مدل دلخواه
           <input id="customModelInput" type="text" dir="ltr" placeholder="مثلاً gemini-4-hydrogen" />
         </label>
-        <label>سطح تفکر (Thinking Level - مخصوص سری ۴)
+        <label>سطح تفکر (Thinking Level)
           <select id="thinkingSelect" dir="ltr">
-            <option value="">پیش‌فرض مدل (امن برای همه مدل‌ها)</option>
+            <option value="">پیش‌فرض مدل (امن)</option>
             <option value="low">low</option>
             <option value="medium">medium</option>
             <option value="high">high</option>
@@ -104,14 +105,20 @@
           </select>
         </label>
         <label class="switch-row">
-          <span>جستجوی وب گوگل (Google Search Grounding)</span>
+          <span>🌐 سرچ وب زنده و رایگان (با لینک منبع)</span>
           <input id="searchToggle" type="checkbox" />
+        </label>
+        <label>کلید Serper.dev (اختیاری - ۲۵۰۰ سرچ رایگان گوگل؛ خالی بماند از سرچ بدون کلید استفاده می‌کند)
+          <input id="serperKeyInput" type="password" dir="ltr" placeholder="اختیاری..." autocomplete="off" />
         </label>
         <label>خلاقیت / دما: <span id="tempValue">0.7</span>
           <input id="temperatureInput" type="range" min="0" max="2" step="0.1" value="0.7" />
         </label>
-        <label>دستورالعمل سیستمی (System Prompt)
-          <textarea id="systemPromptInput" rows="3" placeholder="مثلاً: همیشه دقیق، خلاصه و به فارسی پاسخ بده."></textarea>
+        <label>🧠 حافظه کلی من (ثابت بین همه چت‌ها)
+          <textarea id="memoryInput" rows="3" placeholder="مثلاً: اسم من علی است، گوشی من اندروید است، بیشتر با فایل‌های اکسل پمپ و میکسر کار می‌کنم..."></textarea>
+        </label>
+        <label>دستورالعمل سیستمی (لحن و سبک پاسخ)
+          <textarea id="systemPromptInput" rows="2" placeholder="مثلاً: همیشه دقیق، خودمانی و خلاصه به فارسی جواب بده."></textarea>
         </label>
       </div>
       <div class="modal-footer">

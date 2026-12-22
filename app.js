@@ -1,4 +1,4 @@
-const STORAGE_SETTINGS = 'gemini_amoled_settings_v1';
+const STORAGE_SETTINGS = 'gemini_amoled_settings_v2';
 const STORAGE_CHATS = 'gemini_amoled_chats_v1';
 
 const defaultSettings = {
@@ -7,15 +7,23 @@ const defaultSettings = {
   customModel: '',
   thinkingLevel: '',
   useSearch: false,
+  serperKey: '',
   temperature: 0.7,
+  memory: '',
   systemPrompt: ''
 };
 
-let settings = loadJSON(STORAGE_SETTINGS, defaultSettings);
+let settings = { ...loadJSON(STORAGE_SETTINGS, defaultSettings) };
+if (!settings.apiKey) {
+  const old = loadJSON('gemini_amoled_settings_v1', null);
+  if (old?.apiKey) settings = { ...defaultSettings, ...old };
+}
 let chats = loadJSON(STORAGE_CHATS, []);
+if (!Array.isArray(chats)) chats = [];
 let currentChatId = chats[0]?.id || null;
 let pendingAttachments = [];
 let sessionMediaMap = new Map();
+let lastUploadedXlsx = null;
 let abortCtrl = null;
 
 const $ = (id) => document.getElementById(id);
@@ -23,10 +31,11 @@ const $ = (id) => document.getElementById(id);
 function loadJSON(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : structuredClone(fallback);
+    if (!raw) return structuredClone(fallback);
+    const parsed = JSON.parse(raw);
+    return Array.isArray(fallback) ? parsed : { ...fallback, ...parsed };
   } catch { return structuredClone(fallback); }
 }
-if (!Array.isArray(chats)) chats = [];
 
 function saveSettings() {
   try { localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(settings)); } catch {}
@@ -52,7 +61,7 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.remove('hidden');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => t.classList.add('hidden'), 2400);
+  showToast._t = setTimeout(() => t.classList.add('hidden'), 2800);
 }
 
 function escapeHtml(str) {
@@ -123,7 +132,7 @@ function buildWelcome() {
   const d = document.createElement('div');
   d.id = 'welcomeScreen';
   d.className = 'welcome';
-  d.innerHTML = `<div class="spark">✦</div><h1>آماده گفتگو</h1><p>فایل اکسل، PDF، عکس یا کد بفرستید و خروجی واقعی Excel یا متن بگیرید.</p>`;
+  d.innerHTML = `<div class="spark">✦</div><h1>آماده گفتگو</h1><p>فایل اکسل اصلی (.xlsx) را پیوست کنید؛ با حفظ رنگ، کادر، فرمول و تنظیم چاپ A4 ویرایش و تحویل می‌دهد.</p>`;
   return d;
 }
 
@@ -187,7 +196,7 @@ function createMessageEl(m) {
     act.className = 'msg-actions';
     act.innerHTML = `
       <button class="mini-btn" data-act="copy">📋 کپی</button>
-      <button class="mini-btn" data-act="xlsx">📊 خروجی اکسل (.xlsx)</button>
+      <button class="mini-btn" data-act="xlsx">📊 خروجی جدول (.xlsx)</button>
       <button class="mini-btn" data-act="md">📄 دانلود MD</button>
       <button class="mini-btn" data-act="pdf">🖨️ PDF</button>
     `;
@@ -205,13 +214,14 @@ function createMessageEl(m) {
   return wrap;
 }
 
-function enhanceRichElements(bubble, m) {
+function enhanceRichElements(bubble) {
   bubble.querySelectorAll('pre').forEach((pre) => {
     if (pre.parentElement?.classList.contains('code-block')) return;
     const code = pre.querySelector('code');
-    const langMatch = (code?.className || '').match(/language-(\w+)/);
+    const langMatch = (code?.className || '').match(/language-([\w-]+)/);
     const lang = langMatch ? langMatch[1] : 'txt';
-    const extMap = { python:'py', javascript:'js', typescript:'ts', html:'html', css:'css', json:'json', bash:'sh', shell:'sh', sql:'sql', csv:'csv', markdown:'md' };
+    const isExcelJS = lang.toLowerCase() === 'exceljs';
+    const extMap = { python:'py', javascript:'js', typescript:'ts', html:'html', css:'css', json:'json', bash:'sh', shell:'sh', sql:'sql', csv:'csv', markdown:'md', exceljs:'js' };
     const ext = extMap[lang.toLowerCase()] || lang.toLowerCase();
 
     const box = document.createElement('div');
@@ -224,6 +234,17 @@ function enhanceRichElements(bubble, m) {
 
     head.querySelector('.copy-code').onclick = () => { navigator.clipboard.writeText(pre.innerText); showToast('کد کپی شد'); };
     head.querySelector('.dl-code').onclick = () => downloadBlob(new Blob([pre.innerText], { type: 'text/plain;charset=utf-8' }), `code.${ext}`);
+
+    if (isExcelJS) {
+      const bar = document.createElement('div');
+      bar.className = 'excel-run-bar';
+      const runBtn = document.createElement('button');
+      runBtn.className = 'excel-run-btn';
+      runBtn.textContent = '⚡ اجرا و دانلود فایل اکسل (.xlsx)';
+      runBtn.onclick = () => runExcelJSBlock(pre.innerText, bar, runBtn);
+      bar.appendChild(runBtn);
+      box.appendChild(bar);
+    }
   });
 
   bubble.querySelectorAll('table').forEach((table, idx) => {
@@ -240,6 +261,49 @@ function enhanceRichElements(bubble, m) {
     tools.querySelector('.t-xlsx').onclick = () => exportTablesToWorkbook([table], `table-${idx + 1}.xlsx`);
     tools.querySelector('.t-csv').onclick = () => exportTableToCSV(table, `table-${idx + 1}.csv`);
   });
+}
+
+async function runExcelJSBlock(codeText, bar, btn) {
+  if (!window.ExcelJS) return showToast('موتور ExcelJS هنوز لود نشده؛ اینترنت را چک کنید');
+  const oldErr = bar.querySelector('.excel-err-btn');
+  if (oldErr) oldErr.remove();
+
+  btn.disabled = true;
+  btn.textContent = '⏳ در حال ساخت فایل اکسل...';
+  try {
+    const workbook = new window.ExcelJS.Workbook();
+    if (lastUploadedXlsx?.buffer) {
+      await workbook.xlsx.load(lastUploadedXlsx.buffer.slice(0));
+    }
+    const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+    const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', codeText);
+    const customName = await fn(workbook, window.ExcelJS, workbook.worksheets[0]);
+
+    workbook.worksheets.forEach((s) => {
+      if (s.pageSetup?.fitToPage && s.properties) {
+        s.properties.outlineProperties = undefined;
+      }
+    });
+
+    const outBuffer = await workbook.xlsx.writeBuffer();
+    const baseName = lastUploadedXlsx?.name ? lastUploadedXlsx.name.replace(/\.xlsx$/i, '-edited.xlsx') : `gemini-excel-${Date.now()}.xlsx`;
+    const fileName = (typeof customName === 'string' && customName.trim()) ? (customName.endsWith('.xlsx') ? customName.trim() : customName.trim() + '.xlsx') : baseName;
+    downloadBlob(new Blob([outBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
+    showToast(`فایل ${fileName} با موفقیت ساخته و دانلود شد`);
+  } catch (err) {
+    showToast('خطا در اجرای کد اکسل: ' + err.message);
+    const fixBtn = document.createElement('button');
+    fixBtn.className = 'excel-err-btn';
+    fixBtn.textContent = '🔧 ارسال خطا برای اصلاح خودکار';
+    fixBtn.onclick = () => {
+      $('promptInput').value = `اسکریپت exceljs قبلی هنگام اجرا این خطا را داد:\n${err.message}\nلطفاً کد را اصلاح کن و دوباره در بلوک \`\`\`exceljs بفرست.`;
+      sendMessage();
+    };
+    bar.appendChild(fixBtn);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚡ اجرا و دانلود فایل اکسل (.xlsx)';
+  }
 }
 
 function tableToAOA(table) {
@@ -279,7 +343,6 @@ function exportMessageToExcel(m, bubble) {
   if (!window.XLSX) return showToast('کتابخانه اکسل لود نشده');
   const tables = Array.from(bubble.querySelectorAll('table'));
   if (tables.length) return exportTablesToWorkbook(tables, `gemini-excel-${Date.now()}.xlsx`);
-
   const jsonMatches = [...m.text.matchAll(/```json\s*([\s\S]*?)```/gi)];
   const wb = window.XLSX.utils.book_new();
   let added = 0;
@@ -312,17 +375,69 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function inspectXlsxStructure(buf, fileName) {
+  let text = `[فایل اکسل اصلی پیوست‌شده برای ویرایش با ExcelJS: ${fileName}]\n`;
+  if (window.ExcelJS) {
+    try {
+      const wb = new window.ExcelJS.Workbook();
+      await wb.xlsx.load(buf.slice(0));
+      text += `تعداد شیت‌ها: ${wb.worksheets.length}\n`;
+      wb.worksheets.forEach((ws, idx) => {
+        text += `\n=== شیت ${idx + 1}: "${ws.name}" (ردیف: ${ws.rowCount}, ستون: ${ws.columnCount}, RTL: ${!!ws.views?.[0]?.rightToLeft}) ===\n`;
+        const merges = ws.model?.merges || [];
+        if (merges.length) text += `سلول‌های Merge شده: ${merges.slice(0, 60).join(', ')}\n`;
+        const colWidths = [];
+        for (let c = 1; c <= Math.min(ws.columnCount || 15, 25); c++) {
+          const w = ws.getColumn(c).width;
+          if (w) colWidths.push(`${ws.getColumn(c).letter}:${Math.round(w)}`);
+        }
+        if (colWidths.length) text += `عرض ستون‌ها: ${colWidths.join(', ')}\n`;
+        const maxR = Math.min(ws.rowCount, 120);
+        const maxC = Math.min(ws.columnCount || 20, 26);
+        for (let r = 1; r <= maxR; r++) {
+          const row = ws.getRow(r);
+          const cells = [];
+          for (let c = 1; c <= maxC; c++) {
+            const cell = row.getCell(c);
+            if (cell.master && cell.master.address !== cell.address) continue;
+            const v = cell.value;
+            if (v !== null && v !== undefined && v !== '') {
+              let valStr = '';
+              if (typeof v === 'object' && v.formula) valStr = `=${v.formula} (نتیجه:${v.result ?? ''})`;
+              else if (typeof v === 'object' && v.richText) valStr = v.richText.map((t) => t.text).join('');
+              else valStr = String(v);
+              const fill = cell.fill?.fgColor?.argb ? `[رنگ:${cell.fill.fgColor.argb}]` : '';
+              cells.push(`${cell.address}:${valStr}${fill}`);
+            }
+          }
+          if (cells.length) text += `R${r}: ${cells.join(' | ')}\n`;
+        }
+      });
+      return { text: text.slice(0, 140000), sheetCount: wb.worksheets.length };
+    } catch {}
+  }
+  const wb2 = window.XLSX.read(buf, { type: 'array' });
+  wb2.SheetNames.forEach((name) => {
+    text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[name]).slice(0, 120000)}\n`;
+  });
+  return { text, sheetCount: wb2.SheetNames.length };
+}
+
 async function handleFiles(files) {
   for (const file of files) {
     const ext = file.name.split('.').pop().toLowerCase();
-    if (['xlsx', 'xls', 'ods', 'csv'].includes(ext)) {
+    if (ext === 'xlsx') {
+      const buf = await file.arrayBuffer();
+      lastUploadedXlsx = { name: file.name, buffer: buf.slice(0) };
+      const info = await inspectXlsxStructure(buf, file.name);
+      pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} شیت - آماده ویرایش)`, text: info.text });
+    } else if (['xls', 'ods', 'csv'].includes(ext)) {
       if (!window.XLSX) { showToast('کتابخانه اکسل آماده نیست'); continue; }
       const buf = await file.arrayBuffer();
       const wb = window.XLSX.read(buf, { type: 'array' });
       let text = `[فایل اکسل: ${file.name}]\n`;
       wb.SheetNames.forEach((name) => {
-        const csv = window.XLSX.utils.sheet_to_csv(wb.Sheets[name]);
-        text += `\n--- شیت: ${name} ---\n${csv.slice(0, 120000)}\n`;
+        text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`;
       });
       pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} شیت)`, text });
     } else if (file.type.startsWith('image/') || ext === 'pdf') {
@@ -361,6 +476,56 @@ function renderPendingAttachments() {
   });
 }
 
+async function runFreeWebSearch(query) {
+  if (settings.serperKey?.trim()) {
+    try {
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': settings.serperKey.trim(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: query, num: 5 })
+      });
+      if (res.ok) {
+        const d = await res.json();
+        const items = (d.organic || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.link, snippet: r.snippet }));
+        if (items.length) return items;
+      }
+    } catch {}
+  }
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tavily-Access-Mode': 'keyless' },
+      body: JSON.stringify({ query, max_results: 5, search_depth: 'basic' })
+    });
+    if (res.ok) {
+      const d = await res.json();
+      const items = (d.results || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.url, snippet: r.content }));
+      if (items.length) return items;
+    }
+  } catch {}
+  try {
+    const res = await fetch(`https://s.jina.ai/${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } });
+    if (res.ok) {
+      const d = await res.json();
+      const items = (d.data || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.url, snippet: (r.description || r.content || '').slice(0, 600) }));
+      if (items.length) return items;
+    }
+  } catch {}
+  return [];
+}
+
+function buildCapabilityInstruction() {
+  const parts = [];
+  parts.push(`امکانات این وب‌اپ برای اکسل:
+- کاربر می‌تواند فایل اکسل (.xlsx) پیوست کند و ساختار سلول‌ها، فرمول‌ها و مرج‌هایش برای تو ارسال می‌شود.
+- این اپ مجهز به موتور اجرای ExcelJS در مرورگر است. هر وقت کاربر خواست فایل اکسل پیوست‌شده را ویرایش کند (با حفظ رنگ، کادر، فونت، فرمول و تنظیم چاپ A4) یا یک فایل اکسل جدیدِ استایل‌دار بسازد، هرگز نگو «امکان ساخت یا ویرایش فایل اکسل وجود ندارد»!
+- به جایش، کد کامل جاوااسکریپتِ ExcelJS را داخل یک بلوک کد با تگ دقیق \`\`\`exceljs بنویس تا برنامه دکمه دانلود فایل اکسل را زیر آن نمایش دهد.
+- قواعد کد \`\`\`exceljs: متغیرهای workbook (فایل لودشده یا خالی), ExcelJS و ws (شیت اول) از قبل آماده هستند. از import/require و fs و writeFile استفاده نکن؛ فقط روی workbook تغییرات بده و در صورت نیاز در آخر اسم فایل خروجی را return کن. برای کپی استایل سلول همیشه از JSON.parse(JSON.stringify(srcCell.style)) استفاده کن، قبل از mergeCells در صورت تداخل try{ws.unMergeCells(...)}catch{} بگذار، و برای تنظیم چاپ تک‌برگی A4 از ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 } استفاده کن.`);
+  if (settings.memory?.trim()) parts.push(`حافظه کلی و مشخصات کاربر (در تمام چت‌ها یادت باشد):\n${settings.memory.trim()}`);
+  if (settings.systemPrompt?.trim()) parts.push(settings.systemPrompt.trim());
+  return parts.join('\n\n');
+}
+
 async function sendMessage() {
   const text = $('promptInput').value.trim();
   if (!text && !pendingAttachments.length) return;
@@ -383,6 +548,16 @@ async function sendMessage() {
   });
   if (inlineParts.length) sessionMediaMap.set(userMsgId, inlineParts);
 
+  let searchSources = [];
+  if (settings.useSearch && text) {
+    showToast('در حال جستجو در وب...');
+    searchSources = await runFreeWebSearch(text);
+    if (searchSources.length) {
+      const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
+      savedTextParts.push({ text: `[نتایج جستجوی زنده وب برای این سوال — در پاسخ به منابع معتبر اشاره کن]\n${searchBlock}` });
+    }
+  }
+
   const userMsg = { id: userMsgId, role: 'user', text: text || 'فایل پیوست‌شده را بررسی کن.', attachmentsMeta, savedTextParts };
   if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
   chat.messages.push(userMsg);
@@ -392,7 +567,7 @@ async function sendMessage() {
   pendingAttachments = [];
   renderPendingAttachments();
 
-  const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', sources: [] };
+  const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', sources: searchSources };
   chat.messages.push(modelMsg);
   renderChatList();
   renderMessages();
@@ -412,18 +587,16 @@ async function sendMessage() {
 
   const body = {
     contents,
+    systemInstruction: { parts: [{ text: buildCapabilityInstruction() }] },
     generationConfig: { temperature: Number(settings.temperature) }
   };
-  if (settings.systemPrompt.trim()) body.systemInstruction = { parts: [{ text: settings.systemPrompt.trim() }] };
   if (settings.thinkingLevel) body.generationConfig.thinkingConfig = { thinkingLevel: settings.thinkingLevel };
-  if (settings.useSearch) body.tools = [{ google_search: {} }];
 
   abortCtrl = new AbortController();
   $('sendBtn').classList.add('hidden');
   $('stopBtn').classList.remove('hidden');
 
   const msgEl = document.querySelector(`[data-id="${modelMsg.id}"]`);
-  const bubbleEl = msgEl.querySelector('.bubble');
   const contentEl = msgEl.querySelector('.msg-content');
 
   try {
@@ -445,7 +618,6 @@ async function sendMessage() {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
-    const sourceMap = new Map();
 
     const processLine = (line) => {
       if (!line.startsWith('data:')) return;
@@ -453,17 +625,11 @@ async function sendMessage() {
       if (!jsonStr || jsonStr === '[DONE]') return;
       try {
         const data = JSON.parse(jsonStr);
-        const cand = data.candidates?.[0];
-        const parts = cand?.content?.parts || [];
+        const parts = data.candidates?.[0]?.content?.parts || [];
         for (const p of parts) {
           if (p.thought && p.text) modelMsg.thought += p.text;
           else if (p.text) modelMsg.text += p.text;
         }
-        const chunks = cand?.groundingMetadata?.groundingChunks || [];
-        for (const ch of chunks) {
-          if (ch.web?.uri) sourceMap.set(ch.web.uri, ch.web.title || ch.web.domain || 'منبع');
-        }
-        modelMsg.sources = Array.from(sourceMap.entries()).map(([uri, title]) => ({ uri, title }));
         contentEl.innerHTML = renderMarkdown(modelMsg.text || '...');
         $('messagesContainer').scrollTop = $('messagesContainer').scrollHeight;
       } catch {}
@@ -501,9 +667,11 @@ function openSettings() {
   $('customModelWrap').classList.toggle('hidden', settings.model !== 'custom');
   $('thinkingSelect').value = settings.thinkingLevel;
   $('searchToggle').checked = settings.useSearch;
+  $('serperKeyInput').value = settings.serperKey || '';
   $('temperatureInput').value = settings.temperature;
   $('tempValue').textContent = settings.temperature;
-  $('systemPromptInput').value = settings.systemPrompt;
+  $('memoryInput').value = settings.memory || '';
+  $('systemPromptInput').value = settings.systemPrompt || '';
   $('settingsModal').classList.remove('hidden');
 }
 
@@ -536,7 +704,9 @@ function init() {
       customModel: $('customModelInput').value.trim(),
       thinkingLevel: $('thinkingSelect').value,
       useSearch: $('searchToggle').checked,
+      serperKey: $('serperKeyInput').value.trim(),
       temperature: Number($('temperatureInput').value),
+      memory: $('memoryInput').value,
       systemPrompt: $('systemPromptInput').value
     };
     saveSettings();
@@ -547,7 +717,7 @@ function init() {
 
   $('clearAllDataBtn').onclick = () => {
     if (!confirm('همه گفتگوها پاک شوند؟')) return;
-    chats = []; currentChatId = null; sessionMediaMap.clear();
+    chats = []; currentChatId = null; sessionMediaMap.clear(); lastUploadedXlsx = null;
     saveChats(); renderChatList(); renderMessages();
     $('settingsModal').classList.add('hidden');
   };
