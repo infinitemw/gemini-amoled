@@ -3,7 +3,7 @@ const STORAGE_CHATS = 'gemini_amoled_chats_v1';
 
 const defaultSettings = {
   apiKey: '',
-  model: 'gemini-4-hydrogen',
+  model: 'gemini-helium',
   customModel: '',
   thinkingLevel: '',
   useSearch: false,
@@ -25,6 +25,7 @@ let pendingAttachments = [];
 let sessionMediaMap = new Map();
 let lastUploadedXlsx = null;
 let activeXhr = null;
+let streamAborted = false;
 let userScrolledUp = false;
 
 const $ = (id) => document.getElementById(id);
@@ -51,11 +52,11 @@ function saveChats() {
       attachmentsMeta: m.attachmentsMeta || [], savedTextParts: m.savedTextParts || []
     }))
   }));
-  try { localStorage.setItem(STORAGE_CHATS, JSON.stringify(clean)); } catch { showToast('حافظه مرورگر پر است'); }
+  try { localStorage.setItem(STORAGE_CHATS, JSON.stringify(clean)); } catch { showToast('Browser storage full'); }
 }
 
 function getActiveModel() {
-  return settings.model === 'custom' ? (settings.customModel.trim() || 'gemini-4-hydrogen') : settings.model;
+  return settings.model === 'custom' ? (settings.customModel.trim() || 'gemini-helium') : settings.model;
 }
 
 function showToast(msg) {
@@ -68,7 +69,7 @@ function showToast(msg) {
 
 function setProgress(pct, label) {
   $('progressWrap').classList.remove('hidden');
-  $('progressText').textContent = label || 'در حال پردازش...';
+  $('progressText').textContent = label || 'Processing...';
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   $('progressPct').textContent = clamped + '%';
   $('progressFill').style.width = clamped + '%';
@@ -114,7 +115,7 @@ function getChat() {
 
 function createNewChat() {
   const id = 'c_' + Date.now();
-  chats.unshift({ id, title: 'گفتگوی جدید', messages: [], usage: null });
+  chats.unshift({ id, title: 'New Chat', messages: [], usage: null });
   currentChatId = id;
   userScrolledUp = false;
   saveChats();
@@ -132,7 +133,7 @@ function renderChatList() {
     row.className = 'chat-item' + (c.id === currentChatId ? ' active' : '');
     const title = document.createElement('span');
     title.className = 'chat-title';
-    title.textContent = c.title || 'گفتگو';
+    title.textContent = c.title || 'Chat';
     row.onclick = () => {
       currentChatId = c.id; userScrolledUp = false;
       renderChatList(); renderMessages(); updateTokenBadge(); closeSidebar();
@@ -169,12 +170,20 @@ function buildWelcome() {
   const d = document.createElement('div');
   d.id = 'welcomeScreen';
   d.className = 'welcome';
-  d.innerHTML = `<div class="spark">✦</div><h1>آماده گفتگو</h1><p>فایل اکسل اصلی (.xlsx) را پیوست کنید؛ با حفظ رنگ، کادر، عرض ستون‌ها، فرمول و تنظیم چاپ A4 ویرایش و تحویل می‌دهد.</p>
+  d.innerHTML = `<div class="spark">✦</div><h1>Google AI Studio · AMOLED</h1><p>Attach .xlsx, PDF, images, or code. Edit spreadsheets with styles & download projects as ZIP.</p>
   <div id="quickPrompts" class="chips">
-    <button class="chip" data-prompt="فایل اکسل پیوست‌شده را طبق خواسته من ویرایش کن و با حفظ عرض ستون‌ها، استایل، فرمول و تنظیم چاپ تک‌برگی A4 برای دانلود آماده کن.">ویرایش اکسل با حفظ استایل</button>
-    <button class="chip" data-prompt="یک فایل اکسل حرفه‌ای و رنگی برای مدیریت هزینه ماهانه بساز تا دانلود کنم.">ساخت اکسل جدید</button>
+    <button class="chip" data-prompt="Edit the attached Excel file while preserving column widths, colors, borders, formulas, and single-page A4 print layout.">Edit Excel (.xlsx)</button>
+    <button class="chip" data-prompt="Build a styled monthly expense tracker Excel (.xlsx) ready to download.">Create Styled Excel</button>
   </div>`;
   return d;
+}
+
+function extractThoughtStage(thought) {
+  if (!thought) return 'Thinking...';
+  const matches = [...thought.matchAll(/\*\*([^*\n]{3,65})\*\*/g)];
+  if (matches.length) return matches[matches.length - 1][1].trim();
+  const lines = thought.trim().split('\n').filter((l) => l.trim());
+  return (lines[lines.length - 1] || 'Thinking...').slice(0, 55);
 }
 
 function createMessageEl(m, isStreaming = false) {
@@ -198,25 +207,26 @@ function createMessageEl(m, isStreaming = false) {
     bubble.appendChild(attDiv);
   }
 
-  const contentDiv = document.createElement('div');
-  contentDiv.className = 'msg-content';
-  contentDiv.innerHTML = m.role === 'user'
-    ? `<p style="white-space:pre-wrap;margin:0">${escapeHtml(m.text)}</p>`
-    : renderMarkdown(m.text || (isStreaming ? 'در حال دریافت...' : ''));
-  bubble.appendChild(contentDiv);
-
   if (m.role === 'model' && (m.thought || isStreaming)) {
     const det = document.createElement('details');
     det.className = 'think-box';
     if (isStreaming && m.thought) det.open = true;
     const sum = document.createElement('summary');
-    sum.innerHTML = `<span class="think-label">${isStreaming ? '🧠 در حال تفکر...' : '🧠 تفکر مدل'}</span><span class="think-timer">${m.thinkSeconds ? m.thinkSeconds + ' ثانیه' : '0.0 ثانیه'}</span>`;
+    const stage = isStreaming ? extractThoughtStage(m.thought) : 'Thoughts';
+    sum.innerHTML = `<span class="think-left">${isStreaming ? '<span class="pulse-dot"></span>' : '✦'}<span class="think-label">${isStreaming ? escapeHtml(stage) : `Thought for ${m.thinkSeconds || '0.0'}s`}</span></span><span class="think-timer">${m.thinkSeconds ? m.thinkSeconds + 's' : '0.0s'}</span>`;
     const tBody = document.createElement('div');
     tBody.className = 'think-body';
-    tBody.innerHTML = renderMarkdown(m.thought || 'منتظر شروع...');
+    tBody.innerHTML = renderMarkdown(m.thought || 'Waiting for model...');
     det.append(sum, tBody);
     bubble.appendChild(det);
   }
+
+  const contentDiv = document.createElement('div');
+  contentDiv.className = 'msg-content';
+  contentDiv.innerHTML = m.role === 'user'
+    ? `<p style="white-space:pre-wrap;margin:0">${escapeHtml(m.text)}</p>`
+    : renderMarkdown(m.text || (isStreaming ? '...' : ''));
+  bubble.appendChild(contentDiv);
 
   if (m.sources?.length) {
     const srcDiv = document.createElement('div');
@@ -225,7 +235,7 @@ function createMessageEl(m, isStreaming = false) {
       const a = document.createElement('a');
       a.className = 'source-link';
       a.href = s.uri; a.target = '_blank'; a.rel = 'noopener noreferrer';
-      a.textContent = '🔗 ' + (s.title || 'منبع');
+      a.textContent = '🔗 ' + (s.title || 'Source');
       srcDiv.appendChild(a);
     });
     bubble.appendChild(srcDiv);
@@ -235,19 +245,22 @@ function createMessageEl(m, isStreaming = false) {
   wrap.appendChild(bubble);
 
   if (m.role === 'model' && m.text && !isStreaming) {
+    const hasCode = bubble.querySelectorAll('.code-block').length > 0;
     const act = document.createElement('div');
     act.className = 'msg-actions';
     act.innerHTML = `
-      <button class="mini-btn" data-act="copy">📋 کپی</button>
-      <button class="mini-btn" data-act="xlsx">📊 خروجی جدول (.xlsx)</button>
-      <button class="mini-btn" data-act="md">📄 دانلود MD</button>
-      <button class="mini-btn" data-act="pdf">🖨️ PDF</button>
+      <button class="mini-btn" data-act="copy">📋 Copy</button>
+      ${hasCode ? '<button class="mini-btn" data-act="zip">📦 ZIP</button>' : ''}
+      <button class="mini-btn" data-act="xlsx">📊 Excel (.xlsx)</button>
+      <button class="mini-btn" data-act="md">📄 MD</button>
+      <button class="mini-btn" data-act="pdf">🖨 PDF</button>
     `;
     act.onclick = (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
       const a = btn.dataset.act;
-      if (a === 'copy') { navigator.clipboard.writeText(m.text); showToast('کپی شد'); }
+      if (a === 'copy') { navigator.clipboard.writeText(m.text); showToast('Copied'); }
+      if (a === 'zip') exportCodeAsZip(bubble);
       if (a === 'xlsx') exportMessageToExcel(m, bubble);
       if (a === 'md') downloadBlob(new Blob([m.text], { type: 'text/markdown;charset=utf-8' }), `gemini-${m.id}.md`);
       if (a === 'pdf') window.print();
@@ -271,11 +284,11 @@ function enhanceRichElements(bubble) {
     box.className = 'code-block';
     const head = document.createElement('div');
     head.className = 'code-head';
-    head.innerHTML = `<span>${escapeHtml(lang)}</span><div class="code-actions"><button class="mini-btn copy-code">کپی</button><button class="mini-btn dl-code">دانلود .${escapeHtml(ext)}</button></div>`;
+    head.innerHTML = `<span>${escapeHtml(lang)}</span><div class="code-actions"><button class="mini-btn copy-code">Copy</button><button class="mini-btn dl-code">.${escapeHtml(ext)}</button></div>`;
     pre.parentNode.insertBefore(box, pre);
     box.append(head, pre);
 
-    head.querySelector('.copy-code').onclick = () => { navigator.clipboard.writeText(pre.innerText); showToast('کد کپی شد'); };
+    head.querySelector('.copy-code').onclick = () => { navigator.clipboard.writeText(pre.innerText); showToast('Code copied'); };
     head.querySelector('.dl-code').onclick = () => downloadBlob(new Blob([pre.innerText], { type: 'text/plain;charset=utf-8' }), `code.${ext}`);
 
     if (isExcelJS) {
@@ -283,7 +296,7 @@ function enhanceRichElements(bubble) {
       bar.className = 'excel-run-bar';
       const runBtn = document.createElement('button');
       runBtn.className = 'excel-run-btn';
-      runBtn.textContent = '⚡ اجرا و دانلود فایل اکسل (.xlsx)';
+      runBtn.textContent = '⚡ Run & Download Excel (.xlsx)';
       runBtn.onclick = () => runExcelJSBlock(pre.innerText, bar, runBtn);
       bar.appendChild(runBtn);
       box.appendChild(bar);
@@ -299,7 +312,7 @@ function enhanceRichElements(bubble) {
 
     const tools = document.createElement('div');
     tools.className = 'table-tools';
-    tools.innerHTML = `<button class="mini-btn t-xlsx">⬇️ دانلود Excel این جدول</button><button class="mini-btn t-csv">⬇️ CSV</button>`;
+    tools.innerHTML = `<button class="mini-btn t-xlsx">⬇ Excel (.xlsx)</button><button class="mini-btn t-csv">⬇ CSV</button>`;
     wrap.after(tools);
     tools.querySelector('.t-xlsx').onclick = () => exportTablesToWorkbook([table], `table-${idx + 1}.xlsx`);
     tools.querySelector('.t-csv').onclick = () => exportTableToCSV(table, `table-${idx + 1}.csv`);
@@ -359,17 +372,15 @@ function copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol) {
 }
 
 async function runExcelJSBlock(codeText, bar, btn) {
-  if (!window.ExcelJS) return showToast('موتور ExcelJS هنوز لود نشده؛ اینترنت را چک کنید');
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded yet');
   const oldErr = bar.querySelector('.excel-err-btn');
   if (oldErr) oldErr.remove();
 
   btn.disabled = true;
-  btn.textContent = '⏳ در حال ساخت فایل اکسل...';
+  btn.textContent = '⏳ Building Excel...';
   try {
     const workbook = new window.ExcelJS.Workbook();
-    if (lastUploadedXlsx?.buffer) {
-      await workbook.xlsx.load(lastUploadedXlsx.buffer.slice(0));
-    }
+    if (lastUploadedXlsx?.buffer) await workbook.xlsx.load(lastUploadedXlsx.buffer.slice(0));
     const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
     const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', codeText);
     const customName = await fn(workbook, window.ExcelJS, workbook.worksheets[0], copyColumnsBlock);
@@ -382,21 +393,53 @@ async function runExcelJSBlock(codeText, bar, btn) {
     const baseName = lastUploadedXlsx?.name ? lastUploadedXlsx.name.replace(/\.xlsx$/i, '-edited.xlsx') : `gemini-excel-${Date.now()}.xlsx`;
     const fileName = (typeof customName === 'string' && customName.trim()) ? (customName.endsWith('.xlsx') ? customName.trim() : customName.trim() + '.xlsx') : baseName;
     downloadBlob(new Blob([outBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
-    showToast(`فایل ${fileName} با موفقیت دانلود شد`);
+    showToast(`Downloaded ${fileName}`);
   } catch (err) {
-    showToast('خطا در کد اکسل: ' + err.message);
+    showToast('Excel error: ' + err.message);
     const fixBtn = document.createElement('button');
     fixBtn.className = 'excel-err-btn';
-    fixBtn.textContent = '🔧 ارسال خطا برای اصلاح خودکار';
+    fixBtn.textContent = '🔧 Auto-fix error';
     fixBtn.onclick = () => {
-      $('promptInput').value = `اسکریپت exceljs قبلی هنگام اجرا این خطا را داد:\n${err.message}\nلطفاً کد را اصلاح کن و دوباره در بلوک \`\`\`exceljs بفرست.`;
+      $('promptInput').value = `The previous exceljs script threw:\n${err.message}\nFix the script and send it again inside \`\`\`exceljs.`;
       sendMessage();
     };
     bar.appendChild(fixBtn);
   } finally {
     btn.disabled = false;
-    btn.textContent = '⚡ اجرا و دانلود فایل اکسل (.xlsx)';
+    btn.textContent = '⚡ Run & Download Excel (.xlsx)';
   }
+}
+
+async function exportCodeAsZip(bubble) {
+  if (!window.JSZip) return showToast('JSZip library not loaded');
+  const blocks = Array.from(bubble.querySelectorAll('.code-block'));
+  if (!blocks.length) return showToast('No code blocks found');
+  const zip = new window.JSZip();
+  const usedNames = new Set();
+  const extMap = { python:'py', javascript:'js', typescript:'ts', html:'html', css:'css', json:'json', bash:'sh', shell:'sh', sql:'sql', csv:'csv', markdown:'md', exceljs:'js', yaml:'yml', yml:'yml' };
+
+  blocks.forEach((box, idx) => {
+    const lang = (box.querySelector('.code-head span')?.textContent || 'txt').trim().toLowerCase();
+    const code = box.querySelector('pre')?.innerText || '';
+    const ext = extMap[lang] || lang || 'txt';
+    let name = '';
+    const firstLine = code.split('\n')[0] || '';
+    const commentMatch = firstLine.match(/^(?:\/\/|#|<!--|\/\*)\s*([\w./-]+\.[a-z0-9]{1,8})/i);
+    if (commentMatch) name = commentMatch[1];
+    if (!name && box.previousElementSibling) {
+      const prevTxt = box.previousElementSibling.textContent || '';
+      const fileMatch = prevTxt.match(/([\w./-]+\.(?:html|css|js|ts|py|json|yml|yaml|md|sh|sql|txt|svg))/i);
+      if (fileMatch) name = fileMatch[1];
+    }
+    if (!name) name = `file-${idx + 1}.${ext}`;
+    while (usedNames.has(name)) name = `${idx + 1}-${name}`;
+    usedNames.add(name);
+    zip.file(name, code);
+  });
+
+  const blob = await zip.generateAsync({ type: 'blob' });
+  downloadBlob(blob, `code-bundle-${Date.now()}.zip`);
+  showToast('ZIP downloaded');
 }
 
 function tableToAOA(table) {
@@ -410,20 +453,17 @@ function tableToAOA(table) {
 }
 
 function exportTablesToWorkbook(tables, filename) {
-  if (!window.XLSX) return showToast('کتابخانه اکسل لود نشده');
+  if (!window.XLSX) return showToast('SheetJS not loaded');
   const wb = window.XLSX.utils.book_new();
   tables.forEach((t, i) => {
     const aoa = tableToAOA(t);
     const ws = window.XLSX.utils.aoa_to_sheet(aoa);
-    const hasRTL = aoa.some((r) => r.some((c) => /[\u0600-\u06FF]/.test(String(c))));
-    if (hasRTL) ws['!views'] = [{ rightToLeft: true }];
-    ws['!cols'] = (aoa[0] || []).map((_, col) => ({
-      wch: Math.min(45, Math.max(10, ...aoa.map((r) => String(r[col] ?? '').length + 2)))
-    }));
+    if (aoa.some((r) => r.some((c) => /[\u0600-\u06FF]/.test(String(c))))) ws['!views'] = [{ rightToLeft: true }];
+    ws['!cols'] = (aoa[0] || []).map((_, col) => ({ wch: Math.min(45, Math.max(10, ...aoa.map((r) => String(r[col] ?? '').length + 2))) }));
     window.XLSX.utils.book_append_sheet(wb, ws, `Sheet${i + 1}`);
   });
   window.XLSX.writeFile(wb, filename);
-  showToast('فایل اکسل دانلود شد');
+  showToast('Excel downloaded');
 }
 
 function exportTableToCSV(table, filename) {
@@ -433,7 +473,7 @@ function exportTableToCSV(table, filename) {
 }
 
 function exportMessageToExcel(m, bubble) {
-  if (!window.XLSX) return showToast('کتابخانه اکسل لود نشده');
+  if (!window.XLSX) return showToast('SheetJS not loaded');
   const tables = Array.from(bubble.querySelectorAll('table'));
   if (tables.length) return exportTablesToWorkbook(tables, `gemini-excel-${Date.now()}.xlsx`);
   const jsonMatches = [...m.text.matchAll(/```json\s*([\s\S]*?)```/gi)];
@@ -451,14 +491,14 @@ function exportMessageToExcel(m, bubble) {
   });
   if (added) {
     window.XLSX.writeFile(wb, `gemini-data-${Date.now()}.xlsx`);
-    return showToast('فایل اکسل از JSON ساخته شد');
+    return showToast('Excel created from JSON');
   }
   const lines = m.text.split('\n').filter((l) => l.trim()).map((l) => [l]);
-  const ws = window.XLSX.utils.aoa_to_sheet(lines.length ? lines : [['خالی']]);
+  const ws = window.XLSX.utils.aoa_to_sheet(lines.length ? lines : [['Empty']]);
   ws['!views'] = [{ rightToLeft: true }];
   window.XLSX.utils.book_append_sheet(wb, ws, 'Text');
   window.XLSX.writeFile(wb, `gemini-text-${Date.now()}.xlsx`);
-  showToast('جدولی نبود؛ متن به شکل اکسل ذخیره شد');
+  showToast('No table found; exported lines to Excel');
 }
 
 function downloadBlob(blob, filename) {
@@ -469,24 +509,24 @@ function downloadBlob(blob, filename) {
 }
 
 async function inspectXlsxStructure(buf, fileName) {
-  let text = `[فایل اکسل اصلی پیوست‌شده برای ویرایش با ExcelJS: ${fileName}]\n`;
+  let text = `[Attached original .xlsx file for ExcelJS editing: ${fileName}]\n`;
   if (window.ExcelJS) {
     try {
       const wb = new window.ExcelJS.Workbook();
       await wb.xlsx.load(buf.slice(0));
-      text += `تعداد شیت‌ها: ${wb.worksheets.length}\n`;
+      text += `Sheets: ${wb.worksheets.length}\n`;
       for (let idx = 0; idx < wb.worksheets.length; idx++) {
         const ws = wb.worksheets[idx];
-        setProgress(25 + ((idx + 1) / wb.worksheets.length) * 70, `تحلیل شیت ${ws.name}...`);
+        setProgress(25 + ((idx + 1) / wb.worksheets.length) * 70, `Inspecting ${ws.name}...`);
         const isRTL = !!ws.views?.[0]?.rightToLeft;
-        text += `\n=== شیت ${idx + 1}: "${ws.name}" (ردیف: ${ws.rowCount}, ستون: ${ws.columnCount}, RTL: ${isRTL} ${isRTL ? '[در RTL ستون A سمت راست و ستون‌های بعدی سمت چپ هستند]' : ''}) ===\n`;
+        text += `\n=== Sheet ${idx + 1}: "${ws.name}" (rows:${ws.rowCount}, cols:${ws.columnCount}, RTL:${isRTL} ${isRTL ? '[Note: in RTL, col A is rightmost, cols G+ are to the left]' : ''}) ===\n`;
         const merges = ws.model?.merges || [];
-        if (merges.length) text += `سلول‌های Merge شده: ${merges.slice(0, 80).join(', ')}\n`;
+        if (merges.length) text += `Merges: ${merges.slice(0, 80).join(', ')}\n`;
         const colWidths = [];
         for (let c = 1; c <= Math.min(ws.columnCount || 15, 25); c++) {
           colWidths.push(`${ws.getColumn(c).letter}:${Math.round(ws.getColumn(c).width || 9)}`);
         }
-        if (colWidths.length) text += `عرض ستون‌ها: ${colWidths.join(', ')}\n`;
+        if (colWidths.length) text += `ColWidths: ${colWidths.join(', ')}\n`;
         const maxR = Math.min(ws.rowCount, 120);
         const maxC = Math.min(ws.columnCount || 20, 26);
         for (let r = 1; r <= maxR; r++) {
@@ -498,10 +538,10 @@ async function inspectXlsxStructure(buf, fileName) {
             const v = cell.value;
             if (v !== null && v !== undefined && v !== '') {
               let valStr = '';
-              if (typeof v === 'object' && v.formula) valStr = `=${v.formula} (نتیجه:${v.result ?? ''})`;
+              if (typeof v === 'object' && v.formula) valStr = `=${v.formula} (res:${v.result ?? ''})`;
               else if (typeof v === 'object' && v.richText) valStr = v.richText.map((t) => t.text).join('');
               else valStr = String(v);
-              const fill = cell.fill?.fgColor?.argb ? `[رنگ:${cell.fill.fgColor.argb}]` : '';
+              const fill = cell.fill?.fgColor?.argb ? `[fill:${cell.fill.fgColor.argb}]` : '';
               cells.push(`${cell.address}:${valStr}${fill}`);
             }
           }
@@ -513,7 +553,7 @@ async function inspectXlsxStructure(buf, fileName) {
   }
   const wb2 = window.XLSX.read(buf, { type: 'array' });
   wb2.SheetNames.forEach((name) => {
-    text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[name]).slice(0, 120000)}\n`;
+    text += `\n--- Sheet: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[name]).slice(0, 120000)}\n`;
   });
   return { text, sheetCount: wb2.SheetNames.length };
 }
@@ -522,7 +562,7 @@ function readFileWithProgress(file, asType) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onprogress = (e) => {
-      if (e.lengthComputable) setProgress((e.loaded / e.total) * 100, `خواندن ${file.name}...`);
+      if (e.lengthComputable) setProgress((e.loaded / e.total) * 100, `Reading ${file.name}...`);
     };
     r.onload = () => resolve(r.result);
     r.onerror = reject;
@@ -534,35 +574,35 @@ function readFileWithProgress(file, asType) {
 
 async function handleFiles(files) {
   for (const file of files) {
-    setProgress(5, `آماده‌سازی ${file.name}...`);
+    setProgress(5, `Preparing ${file.name}...`);
     const ext = file.name.split('.').pop().toLowerCase();
     try {
       if (ext === 'xlsx') {
         const buf = await readFileWithProgress(file, 'arrayBuffer');
         lastUploadedXlsx = { name: file.name, buffer: buf.slice(0) };
         const info = await inspectXlsxStructure(buf, file.name);
-        setProgress(100, `فایل ${file.name} آماده شد`);
-        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} شیت)`, text: info.text });
+        setProgress(100, `Ready: ${file.name}`);
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} sheets)`, text: info.text });
       } else if (['xls', 'ods', 'csv'].includes(ext)) {
-        if (!window.XLSX) { showToast('کتابخانه اکسل آماده نیست'); continue; }
+        if (!window.XLSX) { showToast('SheetJS not ready'); continue; }
         const buf = await readFileWithProgress(file, 'arrayBuffer');
         const wb = window.XLSX.read(buf, { type: 'array' });
-        let text = `[فایل اکسل: ${file.name}]\n`;
+        let text = `[Spreadsheet: ${file.name}]\n`;
         wb.SheetNames.forEach((name) => {
-          text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`;
+          text += `\n--- Sheet: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`;
         });
-        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} شیت)`, text });
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} sheets)`, text });
       } else if (file.type.startsWith('image/') || ext === 'pdf') {
-        if (file.size > 18 * 1024 * 1024) { showToast(`${file.name} بزرگ‌تر از ۱۸ مگابایت است`); continue; }
+        if (file.size > 18 * 1024 * 1024) { showToast(`${file.name} exceeds 18MB`); continue; }
         const dataUrl = await readFileWithProgress(file, 'dataURL');
         const b64 = String(dataUrl).split(',')[1];
         const mime = file.type || (ext === 'pdf' ? 'application/pdf' : 'image/png');
         pendingAttachments.push({ kind: 'inline', label: `${ext === 'pdf' ? '📕' : '🖼'} ${file.name}`, mimeType: mime, data: b64 });
       } else {
         const txt = await readFileWithProgress(file, 'text');
-        pendingAttachments.push({ kind: 'text', label: `📄 ${file.name}`, text: `[فایل: ${file.name}]\n\`\`\`\n${txt.slice(0, 120000)}\n\`\`\`` });
+        pendingAttachments.push({ kind: 'text', label: `📄 ${file.name}`, text: `[File: ${file.name}]\n\`\`\`\n${txt.slice(0, 120000)}\n\`\`\`` });
       }
-    } catch { showToast(`خطا در خواندن ${file.name}`); }
+    } catch { showToast(`Failed to read ${file.name}`); }
   }
   setTimeout(hideProgress, 500);
   renderPendingAttachments();
@@ -622,15 +662,11 @@ async function runFreeWebSearch(query) {
 
 function buildCapabilityInstruction() {
   const parts = [];
-  parts.push(`امکانات این وب‌اپ برای اکسل:
-- کاربر می‌تواند فایل اکسل (.xlsx) پیوست کند و ساختار کامل شیت‌ها، آدرس سلول‌ها، عرض ستون‌ها، RTL بودن، فرمول‌ها و مرج‌ها برایت ارسال می‌شود.
-- این اپ مجهز به موتور اجرای ExcelJS در مرورگر است. هر وقت کاربر خواست فایل اکسل پیوست‌شده را ویرایش کند یا فایل اکسل جدیدِ استایل‌دار بسازد، هرگز نگو «امکان ساخت یا ویرایش اکسل وجود ندارد»! کد جاوااسکریپتِ ExcelJS را در بلوک \`\`\`exceljs بنویس تا دکمه اجرا و دانلود زیرش ظاهر شود.
-- قوانین بسیار مهم \`\`\`exceljs (برای جلوگیری از به هم ریختگی و باریک شدن ستون‌ها):
-  1. متغیرهای workbook، ExcelJS، ws (شیت اول) و تابع کمکی آماده copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol) در دسترس هستند.
-  2. برای کپی کردن چند ستون به ستون‌های دیگر با حفظ کامل عرض ستون‌ها، ارتفاع ردیف‌ها، استایل، رنگ، فرمول و Mergeها حتماً از copyColumnsBlock(ws, 'A', 'F', 1, 30, 'G') استفاده کن (یا خودت حتماً ws.getColumn(dst).width = ws.getColumn(src).width را ست کن!). هیچ‌وقت چند ستون را داخل یک ستون نچپان.
-  3. به RTL دقت کن: وقتی RTL: true است، ستون A سمت راست‌ترین ستون است و ستون‌های G, H, I... در سمت چپ جدول اصلی قرار می‌گیرند.
-  4. برای تنظیم چاپ تک‌برگی A4 از ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 } استفاده کن. از import/require/fs/writeFile استفاده نکن.`);
-  if (settings.memory?.trim()) parts.push(`حافظه کلی و مشخصات کاربر (در تمام چت‌ها یادت باشد):\n${settings.memory.trim()}`);
+  parts.push(`ExcelJS Browser Capabilities:
+- This app runs ExcelJS directly in the browser. When the user asks to edit an attached .xlsx file or create a styled Excel file, NEVER say you cannot edit or output .xlsx files. Output JavaScript inside a \`\`\`exceljs code block.
+- Predefined variables: workbook (pre-loaded .xlsx or blank), ExcelJS, ws (first sheet), and helper copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol).
+- CRITICAL layout rules: Always use copyColumnsBlock(...) when duplicating columns OR explicitly copy ws.getColumn(dst).width = ws.getColumn(src).width and merges, so columns never squish into one narrow column. In RTL sheets (RTL: true), Column A is rightmost and G+ are to the left. For single-page A4 print: ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 }. Do not use import, require, fs, or writeFile.`);
+  if (settings.memory?.trim()) parts.push(`Global User Memory (always remember across chats):\n${settings.memory.trim()}`);
   if (settings.systemPrompt?.trim()) parts.push(settings.systemPrompt.trim());
   return parts.join('\n\n');
 }
@@ -639,7 +675,7 @@ function sendMessage() {
   const text = $('promptInput').value.trim();
   if (!text && !pendingAttachments.length) return;
   if (!settings.apiKey.trim()) {
-    showToast('اول کلید API را در تنظیمات وارد کنید');
+    showToast('Please enter your Gemini API Key in Settings');
     openSettings();
     return;
   }
@@ -660,15 +696,15 @@ function sendMessage() {
   const startChatAndStream = async () => {
     let searchSources = [];
     if (settings.useSearch && text) {
-      setProgress(20, 'در حال جستجو در وب...');
+      setProgress(20, 'Searching the web...');
       searchSources = await runFreeWebSearch(text);
       if (searchSources.length) {
         const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
-        savedTextParts.push({ text: `[نتایج جستجوی زنده وب برای این سوال — در پاسخ به منابع معتبر اشاره کن]\n${searchBlock}` });
+        savedTextParts.push({ text: `[Live web search results — cite relevant URLs]\n${searchBlock}` });
       }
     }
 
-    const userMsg = { id: userMsgId, role: 'user', text: text || 'فایل پیوست‌شده را بررسی کن.', attachmentsMeta, savedTextParts };
+    const userMsg = { id: userMsgId, role: 'user', text: text || 'Analyze the attached file.', attachmentsMeta, savedTextParts };
     if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
     chat.messages.push(userMsg);
 
@@ -680,6 +716,7 @@ function sendMessage() {
     const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', thinkSeconds: '0.0', sources: searchSources };
     chat.messages.push(modelMsg);
     userScrolledUp = false;
+    streamAborted = false;
     $('scrollBottomBtn').classList.add('hidden');
     renderChatList();
 
@@ -696,12 +733,13 @@ function sendMessage() {
     const thinkTimerEl = streamEl.querySelector('.think-timer');
     const thinkLabelEl = streamEl.querySelector('.think-label');
     const thinkBodyEl = streamEl.querySelector('.think-body');
+    if (thinkBox) thinkBox.addEventListener('toggle', () => { thinkBox.dataset.userToggled = '1'; });
 
     const startTime = performance.now();
     const timerInt = setInterval(() => {
       const sec = ((performance.now() - startTime) / 1000).toFixed(1);
       modelMsg.thinkSeconds = sec;
-      if (thinkTimerEl) thinkTimerEl.textContent = sec + ' ثانیه';
+      if (thinkTimerEl) thinkTimerEl.textContent = sec + 's';
     }, 100);
 
     const contents = [];
@@ -711,7 +749,7 @@ function sendMessage() {
       const media = sessionMediaMap.get(m.id);
       if (media?.length) parts.push(...media);
       else if (m.attachmentsMeta?.length && m.role === 'user' && !m.savedTextParts?.length) {
-        parts.push({ text: `[پیوست قبلی: ${m.attachmentsMeta.join(', ')}]` });
+        parts.push({ text: `[Previous attachment: ${m.attachmentsMeta.join(', ')}]` });
       }
       if (m.text) parts.push({ text: m.text });
       if (parts.length) contents.push({ role: m.role, parts });
@@ -729,100 +767,107 @@ function sendMessage() {
 
     const model = getActiveModel();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-    const xhr = new XMLHttpRequest();
-    activeXhr = xhr;
-    xhr.open('POST', url);
-    xhr.setRequestHeader('Content-Type', 'application/json');
-    xhr.setRequestHeader('x-goog-api-key', settings.apiKey.trim());
 
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && e.total > 4096) {
-        const pct = (e.loaded / e.total) * 100;
-        setProgress(pct, `آپلود فایل و پیام: ${(e.loaded / 1024).toFixed(0)} KB / ${(e.total / 1024).toFixed(0)} KB`);
-      }
-    };
-    xhr.upload.onload = () => {
-      if (!$('progressWrap').classList.contains('hidden')) {
-        setProgress(100, 'ارسال کامل شد؛ در انتظار پاسخ...');
-        setTimeout(hideProgress, 600);
-      }
-    };
+    const attemptRequest = (attempt) => new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      activeXhr = xhr;
+      xhr.open('POST', url);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.setRequestHeader('x-goog-api-key', settings.apiKey.trim());
 
-    let seen = 0, sseBuf = '';
-    const processLine = (line) => {
-      if (!line.startsWith('data:')) return;
-      const jsonStr = line.slice(5).trim();
-      if (!jsonStr || jsonStr === '[DONE]') return;
-      try {
-        const data = JSON.parse(jsonStr);
-        if (data.usageMetadata) {
-          chat.usage = data.usageMetadata;
-          updateTokenBadge();
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 4096) {
+          setProgress((e.loaded / e.total) * 100, `Uploading: ${(e.loaded / 1024).toFixed(0)} / ${(e.total / 1024).toFixed(0)} KB`);
         }
-        const parts = data.candidates?.[0]?.content?.parts || [];
-        for (const p of parts) {
-          if (p.thought && p.text) {
-            modelMsg.thought += p.text;
-            if (thinkBox && !thinkBox.dataset.userToggled) thinkBox.open = true;
-            if (thinkBodyEl) {
-              thinkBodyEl.innerHTML = renderMarkdown(modelMsg.thought);
-              thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+      };
+      xhr.upload.onload = () => {
+        if (!$('progressWrap').classList.contains('hidden')) {
+          setProgress(100, 'Uploaded. Waiting for response...');
+          setTimeout(hideProgress, 600);
+        }
+      };
+
+      let seen = 0, sseBuf = '';
+      const processLine = (line) => {
+        if (!line.startsWith('data:')) return;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') return;
+        try {
+          const data = JSON.parse(jsonStr);
+          if (data.usageMetadata) { chat.usage = data.usageMetadata; updateTokenBadge(); }
+          const parts = data.candidates?.[0]?.content?.parts || [];
+          for (const p of parts) {
+            if (p.thought && p.text) {
+              modelMsg.thought += p.text;
+              if (thinkBox && !thinkBox.dataset.userToggled) thinkBox.open = true;
+              if (thinkLabelEl) thinkLabelEl.textContent = extractThoughtStage(modelMsg.thought);
+              if (thinkBodyEl) {
+                thinkBodyEl.innerHTML = renderMarkdown(modelMsg.thought);
+                thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+              }
+            } else if (p.text) {
+              modelMsg.text += p.text;
+              if (thinkLabelEl) thinkLabelEl.textContent = 'Generating response...';
+              contentEl.innerHTML = renderMarkdown(modelMsg.text);
             }
-          } else if (p.text) {
-            modelMsg.text += p.text;
-            contentEl.innerHTML = renderMarkdown(modelMsg.text);
           }
+          if (!userScrolledUp) box.scrollTop = box.scrollHeight;
+        } catch {}
+      };
+
+      xhr.onprogress = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const chunk = xhr.responseText.slice(seen);
+          seen = xhr.responseText.length;
+          sseBuf += chunk;
+          const lines = sseBuf.split(/\r?\n/);
+          sseBuf = lines.pop() || '';
+          lines.forEach(processLine);
         }
-        if (!userScrolledUp) box.scrollTop = box.scrollHeight;
-      } catch {}
-    };
+      };
 
-    if (thinkBox) thinkBox.addEventListener('toggle', () => { thinkBox.dataset.userToggled = '1'; });
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          sseBuf += xhr.responseText.slice(seen);
+          sseBuf.split(/\r?\n/).forEach(processLine);
+          resolve({ ok: true });
+        } else {
+          let msg = xhr.responseText;
+          try { msg = JSON.parse(xhr.responseText)?.error?.message || msg; } catch {}
+          resolve({ ok: false, status: xhr.status, msg });
+        }
+      };
+      xhr.onerror = () => resolve({ ok: false, status: 0, msg: 'Network error' });
+      xhr.onabort = () => resolve({ ok: false, aborted: true });
+      xhr.send(JSON.stringify(body));
+    });
 
-    xhr.onprogress = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const chunk = xhr.responseText.slice(seen);
-        seen = xhr.responseText.length;
-        sseBuf += chunk;
-        const lines = sseBuf.split(/\r?\n/);
-        sseBuf = lines.pop() || '';
-        lines.forEach(processLine);
-      }
-    };
+    let result = await attemptRequest(0);
+    for (let retry = 1; retry <= 2 && !result.ok && result.status === 503 && !streamAborted && !result.aborted; retry++) {
+      if (thinkLabelEl) thinkLabelEl.textContent = `503 busy — retrying (${retry}/2)...`;
+      await new Promise((r) => setTimeout(r, 3000));
+      if (streamAborted) break;
+      modelMsg.text = ''; modelMsg.thought = '';
+      result = await attemptRequest(retry);
+    }
 
-    const finish = () => {
-      clearInterval(timerInt);
-      activeXhr = null;
-      hideProgress();
-      $('stopBtn').classList.add('hidden');
-      $('sendBtn').classList.remove('hidden');
-      if (thinkLabelEl) thinkLabelEl.textContent = '🧠 تفکر مدل';
-      if (!modelMsg.text && !modelMsg.thought) modelMsg.text = 'پاسخی دریافت نشد.';
-      saveChats();
-      const prevTop = box.scrollTop;
-      const finalEl = createMessageEl(modelMsg, false);
-      streamEl.replaceWith(finalEl);
-      if (userScrolledUp) box.scrollTop = prevTop;
-      else box.scrollTop = box.scrollHeight;
-      updateTokenBadge();
-    };
+    clearInterval(timerInt);
+    activeXhr = null;
+    hideProgress();
+    $('stopBtn').classList.add('hidden');
+    $('sendBtn').classList.remove('hidden');
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const rest = xhr.responseText.slice(seen);
-        sseBuf += rest;
-        sseBuf.split(/\r?\n/).forEach(processLine);
-      } else {
-        let msg = xhr.responseText;
-        try { msg = JSON.parse(xhr.responseText)?.error?.message || msg; } catch {}
-        modelMsg.text = `❌ خطای ${xhr.status}: ${msg}`;
-      }
-      finish();
-    };
-    xhr.onerror = () => { modelMsg.text = '❌ خطای شبکه یا قطع ارتباط'; finish(); };
-    xhr.onabort = () => { modelMsg.text += '\n\n*(متوقف شد)*'; finish(); };
+    if (result.aborted || streamAborted) modelMsg.text += '\n\n*(Stopped)*';
+    else if (!result.ok) modelMsg.text = `❌ Error ${result.status}: ${result.msg}`;
+    else if (!modelMsg.text && !modelMsg.thought) modelMsg.text = 'No response received.';
 
-    xhr.send(JSON.stringify(body));
+    saveChats();
+    const prevTop = box.scrollTop;
+    const finalEl = createMessageEl(modelMsg, false);
+    streamEl.replaceWith(finalEl);
+    if (userScrolledUp) box.scrollTop = prevTop;
+    else box.scrollTop = box.scrollHeight;
+    updateTokenBadge();
   };
 
   startChatAndStream();
@@ -866,8 +911,8 @@ function init() {
 
   $('tokenBadge').onclick = () => {
     const u = getChat()?.usage;
-    if (!u) return showToast('هنوز اطلاعات دقیق توکن از سرور دریافت نشده');
-    showToast(`ورودی: ${u.promptTokenCount || 0} | خروجی: ${u.candidatesTokenCount || 0} | تفکر: ${u.thoughtsTokenCount || 0} | کل: ${u.totalTokenCount || 0}`);
+    if (!u) return showToast('Token usage appears after first response');
+    showToast(`In: ${u.promptTokenCount || 0} | Out: ${u.candidatesTokenCount || 0} | Think: ${u.thoughtsTokenCount || 0} | Total: ${u.totalTokenCount || 0}`);
   };
 
   $('menuBtn').onclick = openSidebar;
@@ -901,11 +946,11 @@ function init() {
     saveSettings();
     $('currentModelBadge').textContent = getActiveModel();
     $('settingsModal').classList.add('hidden');
-    showToast('تنظیمات ذخیره شد');
+    showToast('Settings saved');
   };
 
   $('clearAllDataBtn').onclick = () => {
-    if (!confirm('همه گفتگوها پاک شوند؟')) return;
+    if (!confirm('Delete all chats?')) return;
     chats = []; currentChatId = null; sessionMediaMap.clear(); lastUploadedXlsx = null;
     saveChats(); renderChatList(); renderMessages(); updateTokenBadge();
     $('settingsModal').classList.add('hidden');
@@ -914,7 +959,7 @@ function init() {
   $('attachBtn').onclick = () => $('fileInput').click();
   $('fileInput').onchange = (e) => { if (e.target.files?.length) handleFiles(e.target.files); e.target.value = ''; };
   $('sendBtn').onclick = sendMessage;
-  $('stopBtn').onclick = () => activeXhr?.abort();
+  $('stopBtn').onclick = () => { streamAborted = true; activeXhr?.abort(); };
 
   $('promptInput').addEventListener('input', function () {
     this.style.height = 'auto';
