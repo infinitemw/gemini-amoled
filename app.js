@@ -24,7 +24,8 @@ let currentChatId = chats[0]?.id || null;
 let pendingAttachments = [];
 let sessionMediaMap = new Map();
 let lastUploadedXlsx = null;
-let abortCtrl = null;
+let activeXhr = null;
+let userScrolledUp = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -43,10 +44,11 @@ function saveSettings() {
 function saveChats() {
   const clean = chats.slice(0, 40).map((c) => ({
     ...c,
+    usage: c.usage || null,
     messages: c.messages.map((m) => ({
       id: m.id, role: m.role, text: m.text, thought: m.thought || '',
-      sources: m.sources || [], attachmentsMeta: m.attachmentsMeta || [],
-      savedTextParts: m.savedTextParts || []
+      thinkSeconds: m.thinkSeconds || '', sources: m.sources || [],
+      attachmentsMeta: m.attachmentsMeta || [], savedTextParts: m.savedTextParts || []
     }))
   }));
   try { localStorage.setItem(STORAGE_CHATS, JSON.stringify(clean)); } catch { showToast('حافظه مرورگر پر است'); }
@@ -64,6 +66,18 @@ function showToast(msg) {
   showToast._t = setTimeout(() => t.classList.add('hidden'), 2800);
 }
 
+function setProgress(pct, label) {
+  $('progressWrap').classList.remove('hidden');
+  $('progressText').textContent = label || 'در حال پردازش...';
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  $('progressPct').textContent = clamped + '%';
+  $('progressFill').style.width = clamped + '%';
+}
+function hideProgress() {
+  $('progressWrap').classList.add('hidden');
+  $('progressFill').style.width = '0%';
+}
+
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
@@ -77,17 +91,36 @@ function renderMarkdown(md) {
   return `<pre style="white-space:pre-wrap">${escapeHtml(md)}</pre>`;
 }
 
+function formatTokens(n) {
+  if (!n) return '0';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+  return String(n);
+}
+
+function updateTokenBadge() {
+  const chat = getChat();
+  const u = chat?.usage;
+  if (u?.totalTokenCount) {
+    $('tokenBadge').textContent = `${formatTokens(u.totalTokenCount)} / 1M`;
+  } else {
+    const chars = (chat?.messages || []).reduce((acc, m) => acc + (m.text?.length || 0) + (m.savedTextParts || []).reduce((a, p) => a + (p.text?.length || 0), 0), 0);
+    $('tokenBadge').textContent = chars ? `~${formatTokens(Math.round(chars / 3.5))} / 1M` : '0 / 1M';
+  }
+}
+
 function getChat() {
   return chats.find((c) => c.id === currentChatId) || null;
 }
 
 function createNewChat() {
   const id = 'c_' + Date.now();
-  chats.unshift({ id, title: 'گفتگوی جدید', messages: [] });
+  chats.unshift({ id, title: 'گفتگوی جدید', messages: [], usage: null });
   currentChatId = id;
+  userScrolledUp = false;
   saveChats();
   renderChatList();
   renderMessages();
+  updateTokenBadge();
   closeSidebar();
 }
 
@@ -100,7 +133,10 @@ function renderChatList() {
     const title = document.createElement('span');
     title.className = 'chat-title';
     title.textContent = c.title || 'گفتگو';
-    row.onclick = () => { currentChatId = c.id; renderChatList(); renderMessages(); closeSidebar(); };
+    row.onclick = () => {
+      currentChatId = c.id; userScrolledUp = false;
+      renderChatList(); renderMessages(); updateTokenBadge(); closeSidebar();
+    };
     const del = document.createElement('button');
     del.className = 'chat-del';
     del.textContent = '🗑';
@@ -108,7 +144,7 @@ function renderChatList() {
       e.stopPropagation();
       chats = chats.filter((x) => x.id !== c.id);
       if (currentChatId === c.id) currentChatId = chats[0]?.id || null;
-      saveChats(); renderChatList(); renderMessages();
+      saveChats(); renderChatList(); renderMessages(); updateTokenBadge();
     };
     row.append(title, del);
     list.appendChild(row);
@@ -120,23 +156,28 @@ function renderMessages() {
   const chat = getChat();
   box.innerHTML = '';
   if (!chat || chat.messages.length === 0) {
-    box.appendChild($('welcomeScreen') ? $('welcomeScreen') : buildWelcome());
-    $('welcomeScreen')?.classList.remove('hidden');
+    box.appendChild(buildWelcome());
+    updateTokenBadge();
     return;
   }
   chat.messages.forEach((m) => box.appendChild(createMessageEl(m)));
-  box.scrollTop = box.scrollHeight;
+  if (!userScrolledUp) box.scrollTop = box.scrollHeight;
+  updateTokenBadge();
 }
 
 function buildWelcome() {
   const d = document.createElement('div');
   d.id = 'welcomeScreen';
   d.className = 'welcome';
-  d.innerHTML = `<div class="spark">✦</div><h1>آماده گفتگو</h1><p>فایل اکسل اصلی (.xlsx) را پیوست کنید؛ با حفظ رنگ، کادر، فرمول و تنظیم چاپ A4 ویرایش و تحویل می‌دهد.</p>`;
+  d.innerHTML = `<div class="spark">✦</div><h1>آماده گفتگو</h1><p>فایل اکسل اصلی (.xlsx) را پیوست کنید؛ با حفظ رنگ، کادر، عرض ستون‌ها، فرمول و تنظیم چاپ A4 ویرایش و تحویل می‌دهد.</p>
+  <div id="quickPrompts" class="chips">
+    <button class="chip" data-prompt="فایل اکسل پیوست‌شده را طبق خواسته من ویرایش کن و با حفظ عرض ستون‌ها، استایل، فرمول و تنظیم چاپ تک‌برگی A4 برای دانلود آماده کن.">ویرایش اکسل با حفظ استایل</button>
+    <button class="chip" data-prompt="یک فایل اکسل حرفه‌ای و رنگی برای مدیریت هزینه ماهانه بساز تا دانلود کنم.">ساخت اکسل جدید</button>
+  </div>`;
   return d;
 }
 
-function createMessageEl(m) {
+function createMessageEl(m, isStreaming = false) {
   const wrap = document.createElement('div');
   wrap.className = `msg ${m.role}`;
   wrap.dataset.id = m.id;
@@ -157,23 +198,25 @@ function createMessageEl(m) {
     bubble.appendChild(attDiv);
   }
 
-  if (m.thought) {
-    const det = document.createElement('details');
-    det.className = 'think-box';
-    const sum = document.createElement('summary');
-    sum.textContent = 'فرآیند تفکر مدل';
-    const body = document.createElement('div');
-    body.innerHTML = renderMarkdown(m.thought);
-    det.append(sum, body);
-    bubble.appendChild(det);
-  }
-
   const contentDiv = document.createElement('div');
   contentDiv.className = 'msg-content';
   contentDiv.innerHTML = m.role === 'user'
     ? `<p style="white-space:pre-wrap;margin:0">${escapeHtml(m.text)}</p>`
-    : renderMarkdown(m.text || '...');
+    : renderMarkdown(m.text || (isStreaming ? 'در حال دریافت...' : ''));
   bubble.appendChild(contentDiv);
+
+  if (m.role === 'model' && (m.thought || isStreaming)) {
+    const det = document.createElement('details');
+    det.className = 'think-box';
+    if (isStreaming && m.thought) det.open = true;
+    const sum = document.createElement('summary');
+    sum.innerHTML = `<span class="think-label">${isStreaming ? '🧠 در حال تفکر...' : '🧠 تفکر مدل'}</span><span class="think-timer">${m.thinkSeconds ? m.thinkSeconds + ' ثانیه' : '0.0 ثانیه'}</span>`;
+    const tBody = document.createElement('div');
+    tBody.className = 'think-body';
+    tBody.innerHTML = renderMarkdown(m.thought || 'منتظر شروع...');
+    det.append(sum, tBody);
+    bubble.appendChild(det);
+  }
 
   if (m.sources?.length) {
     const srcDiv = document.createElement('div');
@@ -188,10 +231,10 @@ function createMessageEl(m) {
     bubble.appendChild(srcDiv);
   }
 
-  if (m.role === 'model') enhanceRichElements(bubble, m);
+  if (m.role === 'model' && !isStreaming) enhanceRichElements(bubble);
   wrap.appendChild(bubble);
 
-  if (m.role === 'model' && m.text) {
+  if (m.role === 'model' && m.text && !isStreaming) {
     const act = document.createElement('div');
     act.className = 'msg-actions';
     act.innerHTML = `
@@ -263,6 +306,58 @@ function enhanceRichElements(bubble) {
   });
 }
 
+function colToNum(letter) {
+  let n = 0;
+  for (const ch of letter.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+function numToCol(n) {
+  let s = '';
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+function shiftFormulaCols(formula, colOffset) {
+  return formula.replace(/(\$?)([A-Z]{1,3})(\$?\d+)/g, (m, d1, col, row) => {
+    if (d1 === '$') return m;
+    return numToCol(Math.max(1, colToNum(col) + colOffset)) + row;
+  });
+}
+function copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol) {
+  const sCol = typeof fromCol === 'string' ? colToNum(fromCol) : fromCol;
+  const eCol = typeof toCol === 'string' ? colToNum(toCol) : toCol;
+  const dCol = typeof destStartCol === 'string' ? colToNum(destStartCol) : destStartCol;
+  const offset = dCol - sCol;
+
+  for (let c = sCol; c <= eCol; c++) {
+    ws.getColumn(c + offset).width = ws.getColumn(c).width || 14;
+  }
+  for (let r = fromRow; r <= toRow; r++) {
+    const srcRow = ws.getRow(r);
+    if (srcRow.height) ws.getRow(r).height = srcRow.height;
+    for (let c = sCol; c <= eCol; c++) {
+      const sc = srcRow.getCell(c);
+      const dc = srcRow.getCell(c + offset);
+      if (sc.style) dc.style = JSON.parse(JSON.stringify(sc.style));
+      if (sc.value && typeof sc.value === 'object' && sc.value.formula) {
+        dc.value = { formula: shiftFormulaCols(sc.value.formula, offset) };
+      } else {
+        dc.value = sc.value;
+      }
+    }
+  }
+  const merges = [...(ws.model?.merges || [])];
+  for (const m of merges) {
+    const match = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+    if (!match) continue;
+    const c1 = colToNum(match[1]), r1 = +match[2], c2 = colToNum(match[3]), r2 = +match[4];
+    if (c1 >= sCol && c2 <= eCol && r1 >= fromRow && r2 <= toRow) {
+      const nr = `${numToCol(c1 + offset)}${r1}:${numToCol(c2 + offset)}${r2}`;
+      try { ws.unMergeCells(nr); } catch {}
+      try { ws.mergeCells(nr); } catch {}
+    }
+  }
+}
+
 async function runExcelJSBlock(codeText, bar, btn) {
   if (!window.ExcelJS) return showToast('موتور ExcelJS هنوز لود نشده؛ اینترنت را چک کنید');
   const oldErr = bar.querySelector('.excel-err-btn');
@@ -276,22 +371,20 @@ async function runExcelJSBlock(codeText, bar, btn) {
       await workbook.xlsx.load(lastUploadedXlsx.buffer.slice(0));
     }
     const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
-    const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', codeText);
-    const customName = await fn(workbook, window.ExcelJS, workbook.worksheets[0]);
+    const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', codeText);
+    const customName = await fn(workbook, window.ExcelJS, workbook.worksheets[0], copyColumnsBlock);
 
     workbook.worksheets.forEach((s) => {
-      if (s.pageSetup?.fitToPage && s.properties) {
-        s.properties.outlineProperties = undefined;
-      }
+      if (s.pageSetup?.fitToPage && s.properties) s.properties.outlineProperties = undefined;
     });
 
     const outBuffer = await workbook.xlsx.writeBuffer();
     const baseName = lastUploadedXlsx?.name ? lastUploadedXlsx.name.replace(/\.xlsx$/i, '-edited.xlsx') : `gemini-excel-${Date.now()}.xlsx`;
     const fileName = (typeof customName === 'string' && customName.trim()) ? (customName.endsWith('.xlsx') ? customName.trim() : customName.trim() + '.xlsx') : baseName;
     downloadBlob(new Blob([outBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
-    showToast(`فایل ${fileName} با موفقیت ساخته و دانلود شد`);
+    showToast(`فایل ${fileName} با موفقیت دانلود شد`);
   } catch (err) {
-    showToast('خطا در اجرای کد اکسل: ' + err.message);
+    showToast('خطا در کد اکسل: ' + err.message);
     const fixBtn = document.createElement('button');
     fixBtn.className = 'excel-err-btn';
     fixBtn.textContent = '🔧 ارسال خطا برای اصلاح خودکار';
@@ -382,14 +475,16 @@ async function inspectXlsxStructure(buf, fileName) {
       const wb = new window.ExcelJS.Workbook();
       await wb.xlsx.load(buf.slice(0));
       text += `تعداد شیت‌ها: ${wb.worksheets.length}\n`;
-      wb.worksheets.forEach((ws, idx) => {
-        text += `\n=== شیت ${idx + 1}: "${ws.name}" (ردیف: ${ws.rowCount}, ستون: ${ws.columnCount}, RTL: ${!!ws.views?.[0]?.rightToLeft}) ===\n`;
+      for (let idx = 0; idx < wb.worksheets.length; idx++) {
+        const ws = wb.worksheets[idx];
+        setProgress(25 + ((idx + 1) / wb.worksheets.length) * 70, `تحلیل شیت ${ws.name}...`);
+        const isRTL = !!ws.views?.[0]?.rightToLeft;
+        text += `\n=== شیت ${idx + 1}: "${ws.name}" (ردیف: ${ws.rowCount}, ستون: ${ws.columnCount}, RTL: ${isRTL} ${isRTL ? '[در RTL ستون A سمت راست و ستون‌های بعدی سمت چپ هستند]' : ''}) ===\n`;
         const merges = ws.model?.merges || [];
-        if (merges.length) text += `سلول‌های Merge شده: ${merges.slice(0, 60).join(', ')}\n`;
+        if (merges.length) text += `سلول‌های Merge شده: ${merges.slice(0, 80).join(', ')}\n`;
         const colWidths = [];
         for (let c = 1; c <= Math.min(ws.columnCount || 15, 25); c++) {
-          const w = ws.getColumn(c).width;
-          if (w) colWidths.push(`${ws.getColumn(c).letter}:${Math.round(w)}`);
+          colWidths.push(`${ws.getColumn(c).letter}:${Math.round(ws.getColumn(c).width || 9)}`);
         }
         if (colWidths.length) text += `عرض ستون‌ها: ${colWidths.join(', ')}\n`;
         const maxR = Math.min(ws.rowCount, 120);
@@ -412,7 +507,7 @@ async function inspectXlsxStructure(buf, fileName) {
           }
           if (cells.length) text += `R${r}: ${cells.join(' | ')}\n`;
         }
-      });
+      }
       return { text: text.slice(0, 140000), sheetCount: wb.worksheets.length };
     } catch {}
   }
@@ -423,43 +518,54 @@ async function inspectXlsxStructure(buf, fileName) {
   return { text, sheetCount: wb2.SheetNames.length };
 }
 
-async function handleFiles(files) {
-  for (const file of files) {
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (ext === 'xlsx') {
-      const buf = await file.arrayBuffer();
-      lastUploadedXlsx = { name: file.name, buffer: buf.slice(0) };
-      const info = await inspectXlsxStructure(buf, file.name);
-      pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} شیت - آماده ویرایش)`, text: info.text });
-    } else if (['xls', 'ods', 'csv'].includes(ext)) {
-      if (!window.XLSX) { showToast('کتابخانه اکسل آماده نیست'); continue; }
-      const buf = await file.arrayBuffer();
-      const wb = window.XLSX.read(buf, { type: 'array' });
-      let text = `[فایل اکسل: ${file.name}]\n`;
-      wb.SheetNames.forEach((name) => {
-        text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`;
-      });
-      pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} شیت)`, text });
-    } else if (file.type.startsWith('image/') || ext === 'pdf') {
-      if (file.size > 18 * 1024 * 1024) { showToast(`${file.name} بزرگ‌تر از ۱۸ مگابایت است`); continue; }
-      const b64 = await fileToBase64(file);
-      const mime = file.type || (ext === 'pdf' ? 'application/pdf' : 'image/png');
-      pendingAttachments.push({ kind: 'inline', label: `${ext === 'pdf' ? '📕' : '🖼'} ${file.name}`, mimeType: mime, data: b64 });
-    } else {
-      const txt = await file.text();
-      pendingAttachments.push({ kind: 'text', label: `📄 ${file.name}`, text: `[فایل: ${file.name}]\n\`\`\`\n${txt.slice(0, 120000)}\n\`\`\`` });
-    }
-  }
-  renderPendingAttachments();
-}
-
-function fileToBase64(file) {
+function readFileWithProgress(file, asType) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(',')[1]);
+    r.onprogress = (e) => {
+      if (e.lengthComputable) setProgress((e.loaded / e.total) * 100, `خواندن ${file.name}...`);
+    };
+    r.onload = () => resolve(r.result);
     r.onerror = reject;
-    r.readAsDataURL(file);
+    if (asType === 'arrayBuffer') r.readAsArrayBuffer(file);
+    else if (asType === 'dataURL') r.readAsDataURL(file);
+    else r.readAsText(file);
   });
+}
+
+async function handleFiles(files) {
+  for (const file of files) {
+    setProgress(5, `آماده‌سازی ${file.name}...`);
+    const ext = file.name.split('.').pop().toLowerCase();
+    try {
+      if (ext === 'xlsx') {
+        const buf = await readFileWithProgress(file, 'arrayBuffer');
+        lastUploadedXlsx = { name: file.name, buffer: buf.slice(0) };
+        const info = await inspectXlsxStructure(buf, file.name);
+        setProgress(100, `فایل ${file.name} آماده شد`);
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} شیت)`, text: info.text });
+      } else if (['xls', 'ods', 'csv'].includes(ext)) {
+        if (!window.XLSX) { showToast('کتابخانه اکسل آماده نیست'); continue; }
+        const buf = await readFileWithProgress(file, 'arrayBuffer');
+        const wb = window.XLSX.read(buf, { type: 'array' });
+        let text = `[فایل اکسل: ${file.name}]\n`;
+        wb.SheetNames.forEach((name) => {
+          text += `\n--- شیت: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`;
+        });
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} شیت)`, text });
+      } else if (file.type.startsWith('image/') || ext === 'pdf') {
+        if (file.size > 18 * 1024 * 1024) { showToast(`${file.name} بزرگ‌تر از ۱۸ مگابایت است`); continue; }
+        const dataUrl = await readFileWithProgress(file, 'dataURL');
+        const b64 = String(dataUrl).split(',')[1];
+        const mime = file.type || (ext === 'pdf' ? 'application/pdf' : 'image/png');
+        pendingAttachments.push({ kind: 'inline', label: `${ext === 'pdf' ? '📕' : '🖼'} ${file.name}`, mimeType: mime, data: b64 });
+      } else {
+        const txt = await readFileWithProgress(file, 'text');
+        pendingAttachments.push({ kind: 'text', label: `📄 ${file.name}`, text: `[فایل: ${file.name}]\n\`\`\`\n${txt.slice(0, 120000)}\n\`\`\`` });
+      }
+    } catch { showToast(`خطا در خواندن ${file.name}`); }
+  }
+  setTimeout(hideProgress, 500);
+  renderPendingAttachments();
 }
 
 function renderPendingAttachments() {
@@ -517,16 +623,19 @@ async function runFreeWebSearch(query) {
 function buildCapabilityInstruction() {
   const parts = [];
   parts.push(`امکانات این وب‌اپ برای اکسل:
-- کاربر می‌تواند فایل اکسل (.xlsx) پیوست کند و ساختار سلول‌ها، فرمول‌ها و مرج‌هایش برای تو ارسال می‌شود.
-- این اپ مجهز به موتور اجرای ExcelJS در مرورگر است. هر وقت کاربر خواست فایل اکسل پیوست‌شده را ویرایش کند (با حفظ رنگ، کادر، فونت، فرمول و تنظیم چاپ A4) یا یک فایل اکسل جدیدِ استایل‌دار بسازد، هرگز نگو «امکان ساخت یا ویرایش فایل اکسل وجود ندارد»!
-- به جایش، کد کامل جاوااسکریپتِ ExcelJS را داخل یک بلوک کد با تگ دقیق \`\`\`exceljs بنویس تا برنامه دکمه دانلود فایل اکسل را زیر آن نمایش دهد.
-- قواعد کد \`\`\`exceljs: متغیرهای workbook (فایل لودشده یا خالی), ExcelJS و ws (شیت اول) از قبل آماده هستند. از import/require و fs و writeFile استفاده نکن؛ فقط روی workbook تغییرات بده و در صورت نیاز در آخر اسم فایل خروجی را return کن. برای کپی استایل سلول همیشه از JSON.parse(JSON.stringify(srcCell.style)) استفاده کن، قبل از mergeCells در صورت تداخل try{ws.unMergeCells(...)}catch{} بگذار، و برای تنظیم چاپ تک‌برگی A4 از ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 } استفاده کن.`);
+- کاربر می‌تواند فایل اکسل (.xlsx) پیوست کند و ساختار کامل شیت‌ها، آدرس سلول‌ها، عرض ستون‌ها، RTL بودن، فرمول‌ها و مرج‌ها برایت ارسال می‌شود.
+- این اپ مجهز به موتور اجرای ExcelJS در مرورگر است. هر وقت کاربر خواست فایل اکسل پیوست‌شده را ویرایش کند یا فایل اکسل جدیدِ استایل‌دار بسازد، هرگز نگو «امکان ساخت یا ویرایش اکسل وجود ندارد»! کد جاوااسکریپتِ ExcelJS را در بلوک \`\`\`exceljs بنویس تا دکمه اجرا و دانلود زیرش ظاهر شود.
+- قوانین بسیار مهم \`\`\`exceljs (برای جلوگیری از به هم ریختگی و باریک شدن ستون‌ها):
+  1. متغیرهای workbook، ExcelJS، ws (شیت اول) و تابع کمکی آماده copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol) در دسترس هستند.
+  2. برای کپی کردن چند ستون به ستون‌های دیگر با حفظ کامل عرض ستون‌ها، ارتفاع ردیف‌ها، استایل، رنگ، فرمول و Mergeها حتماً از copyColumnsBlock(ws, 'A', 'F', 1, 30, 'G') استفاده کن (یا خودت حتماً ws.getColumn(dst).width = ws.getColumn(src).width را ست کن!). هیچ‌وقت چند ستون را داخل یک ستون نچپان.
+  3. به RTL دقت کن: وقتی RTL: true است، ستون A سمت راست‌ترین ستون است و ستون‌های G, H, I... در سمت چپ جدول اصلی قرار می‌گیرند.
+  4. برای تنظیم چاپ تک‌برگی A4 از ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 } استفاده کن. از import/require/fs/writeFile استفاده نکن.`);
   if (settings.memory?.trim()) parts.push(`حافظه کلی و مشخصات کاربر (در تمام چت‌ها یادت باشد):\n${settings.memory.trim()}`);
   if (settings.systemPrompt?.trim()) parts.push(settings.systemPrompt.trim());
   return parts.join('\n\n');
 }
 
-async function sendMessage() {
+function sendMessage() {
   const text = $('promptInput').value.trim();
   if (!text && !pendingAttachments.length) return;
   if (!settings.apiKey.trim()) {
@@ -548,113 +657,175 @@ async function sendMessage() {
   });
   if (inlineParts.length) sessionMediaMap.set(userMsgId, inlineParts);
 
-  let searchSources = [];
-  if (settings.useSearch && text) {
-    showToast('در حال جستجو در وب...');
-    searchSources = await runFreeWebSearch(text);
-    if (searchSources.length) {
-      const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
-      savedTextParts.push({ text: `[نتایج جستجوی زنده وب برای این سوال — در پاسخ به منابع معتبر اشاره کن]\n${searchBlock}` });
+  const startChatAndStream = async () => {
+    let searchSources = [];
+    if (settings.useSearch && text) {
+      setProgress(20, 'در حال جستجو در وب...');
+      searchSources = await runFreeWebSearch(text);
+      if (searchSources.length) {
+        const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
+        savedTextParts.push({ text: `[نتایج جستجوی زنده وب برای این سوال — در پاسخ به منابع معتبر اشاره کن]\n${searchBlock}` });
+      }
     }
-  }
 
-  const userMsg = { id: userMsgId, role: 'user', text: text || 'فایل پیوست‌شده را بررسی کن.', attachmentsMeta, savedTextParts };
-  if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
-  chat.messages.push(userMsg);
+    const userMsg = { id: userMsgId, role: 'user', text: text || 'فایل پیوست‌شده را بررسی کن.', attachmentsMeta, savedTextParts };
+    if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
+    chat.messages.push(userMsg);
 
-  $('promptInput').value = '';
-  $('promptInput').style.height = 'auto';
-  pendingAttachments = [];
-  renderPendingAttachments();
+    $('promptInput').value = '';
+    $('promptInput').style.height = 'auto';
+    pendingAttachments = [];
+    renderPendingAttachments();
 
-  const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', sources: searchSources };
-  chat.messages.push(modelMsg);
-  renderChatList();
-  renderMessages();
+    const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', thinkSeconds: '0.0', sources: searchSources };
+    chat.messages.push(modelMsg);
+    userScrolledUp = false;
+    $('scrollBottomBtn').classList.add('hidden');
+    renderChatList();
 
-  const contents = [];
-  for (const m of chat.messages.slice(0, -1)) {
-    const parts = [];
-    if (m.savedTextParts?.length) parts.push(...m.savedTextParts);
-    const media = sessionMediaMap.get(m.id);
-    if (media?.length) parts.push(...media);
-    else if (m.attachmentsMeta?.length && m.role === 'user' && !m.savedTextParts?.length) {
-      parts.push({ text: `[پیوست قبلی: ${m.attachmentsMeta.join(', ')}]` });
+    const box = $('messagesContainer');
+    const welcome = $('welcomeScreen');
+    if (welcome) welcome.remove();
+    box.appendChild(createMessageEl(userMsg));
+    const streamEl = createMessageEl(modelMsg, true);
+    box.appendChild(streamEl);
+    box.scrollTop = box.scrollHeight;
+
+    const contentEl = streamEl.querySelector('.msg-content');
+    const thinkBox = streamEl.querySelector('.think-box');
+    const thinkTimerEl = streamEl.querySelector('.think-timer');
+    const thinkLabelEl = streamEl.querySelector('.think-label');
+    const thinkBodyEl = streamEl.querySelector('.think-body');
+
+    const startTime = performance.now();
+    const timerInt = setInterval(() => {
+      const sec = ((performance.now() - startTime) / 1000).toFixed(1);
+      modelMsg.thinkSeconds = sec;
+      if (thinkTimerEl) thinkTimerEl.textContent = sec + ' ثانیه';
+    }, 100);
+
+    const contents = [];
+    for (const m of chat.messages.slice(0, -1)) {
+      const parts = [];
+      if (m.savedTextParts?.length) parts.push(...m.savedTextParts);
+      const media = sessionMediaMap.get(m.id);
+      if (media?.length) parts.push(...media);
+      else if (m.attachmentsMeta?.length && m.role === 'user' && !m.savedTextParts?.length) {
+        parts.push({ text: `[پیوست قبلی: ${m.attachmentsMeta.join(', ')}]` });
+      }
+      if (m.text) parts.push({ text: m.text });
+      if (parts.length) contents.push({ role: m.role, parts });
     }
-    if (m.text) parts.push({ text: m.text });
-    if (parts.length) contents.push({ role: m.role, parts });
-  }
 
-  const body = {
-    contents,
-    systemInstruction: { parts: [{ text: buildCapabilityInstruction() }] },
-    generationConfig: { temperature: Number(settings.temperature) }
-  };
-  if (settings.thinkingLevel) body.generationConfig.thinkingConfig = { thinkingLevel: settings.thinkingLevel };
+    const body = {
+      contents,
+      systemInstruction: { parts: [{ text: buildCapabilityInstruction() }] },
+      generationConfig: { temperature: Number(settings.temperature) }
+    };
+    if (settings.thinkingLevel) body.generationConfig.thinkingConfig = { thinkingLevel: settings.thinkingLevel };
 
-  abortCtrl = new AbortController();
-  $('sendBtn').classList.add('hidden');
-  $('stopBtn').classList.remove('hidden');
+    $('sendBtn').classList.add('hidden');
+    $('stopBtn').classList.remove('hidden');
 
-  const msgEl = document.querySelector(`[data-id="${modelMsg.id}"]`);
-  const contentEl = msgEl.querySelector('.msg-content');
-
-  try {
     const model = getActiveModel();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey.trim() },
-      body: JSON.stringify(body),
-      signal: abortCtrl.signal
-    });
-    if (!res.ok) {
-      const errTxt = await res.text();
-      let msg = errTxt;
-      try { msg = JSON.parse(errTxt)?.error?.message || errTxt; } catch {}
-      throw new Error(`خطای ${res.status}: ${msg}`);
-    }
+    const xhr = new XMLHttpRequest();
+    activeXhr = xhr;
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('x-goog-api-key', settings.apiKey.trim());
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 4096) {
+        const pct = (e.loaded / e.total) * 100;
+        setProgress(pct, `آپلود فایل و پیام: ${(e.loaded / 1024).toFixed(0)} KB / ${(e.total / 1024).toFixed(0)} KB`);
+      }
+    };
+    xhr.upload.onload = () => {
+      if (!$('progressWrap').classList.contains('hidden')) {
+        setProgress(100, 'ارسال کامل شد؛ در انتظار پاسخ...');
+        setTimeout(hideProgress, 600);
+      }
+    };
 
+    let seen = 0, sseBuf = '';
     const processLine = (line) => {
       if (!line.startsWith('data:')) return;
       const jsonStr = line.slice(5).trim();
       if (!jsonStr || jsonStr === '[DONE]') return;
       try {
         const data = JSON.parse(jsonStr);
+        if (data.usageMetadata) {
+          chat.usage = data.usageMetadata;
+          updateTokenBadge();
+        }
         const parts = data.candidates?.[0]?.content?.parts || [];
         for (const p of parts) {
-          if (p.thought && p.text) modelMsg.thought += p.text;
-          else if (p.text) modelMsg.text += p.text;
+          if (p.thought && p.text) {
+            modelMsg.thought += p.text;
+            if (thinkBox && !thinkBox.dataset.userToggled) thinkBox.open = true;
+            if (thinkBodyEl) {
+              thinkBodyEl.innerHTML = renderMarkdown(modelMsg.thought);
+              thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+            }
+          } else if (p.text) {
+            modelMsg.text += p.text;
+            contentEl.innerHTML = renderMarkdown(modelMsg.text);
+          }
         }
-        contentEl.innerHTML = renderMarkdown(modelMsg.text || '...');
-        $('messagesContainer').scrollTop = $('messagesContainer').scrollHeight;
+        if (!userScrolledUp) box.scrollTop = box.scrollHeight;
       } catch {}
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      lines.forEach(processLine);
-    }
-    if (buffer) processLine(buffer);
-    if (!modelMsg.text && !modelMsg.thought) modelMsg.text = 'پاسخی دریافت نشد.';
-  } catch (err) {
-    if (err.name === 'AbortError') modelMsg.text += '\n\n*(متوقف شد)*';
-    else modelMsg.text = `❌ ${err.message}`;
-  } finally {
-    abortCtrl = null;
-    $('stopBtn').classList.add('hidden');
-    $('sendBtn').classList.remove('hidden');
-    saveChats();
-    renderMessages();
-  }
+    if (thinkBox) thinkBox.addEventListener('toggle', () => { thinkBox.dataset.userToggled = '1'; });
+
+    xhr.onprogress = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const chunk = xhr.responseText.slice(seen);
+        seen = xhr.responseText.length;
+        sseBuf += chunk;
+        const lines = sseBuf.split(/\r?\n/);
+        sseBuf = lines.pop() || '';
+        lines.forEach(processLine);
+      }
+    };
+
+    const finish = () => {
+      clearInterval(timerInt);
+      activeXhr = null;
+      hideProgress();
+      $('stopBtn').classList.add('hidden');
+      $('sendBtn').classList.remove('hidden');
+      if (thinkLabelEl) thinkLabelEl.textContent = '🧠 تفکر مدل';
+      if (!modelMsg.text && !modelMsg.thought) modelMsg.text = 'پاسخی دریافت نشد.';
+      saveChats();
+      const prevTop = box.scrollTop;
+      const finalEl = createMessageEl(modelMsg, false);
+      streamEl.replaceWith(finalEl);
+      if (userScrolledUp) box.scrollTop = prevTop;
+      else box.scrollTop = box.scrollHeight;
+      updateTokenBadge();
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const rest = xhr.responseText.slice(seen);
+        sseBuf += rest;
+        sseBuf.split(/\r?\n/).forEach(processLine);
+      } else {
+        let msg = xhr.responseText;
+        try { msg = JSON.parse(xhr.responseText)?.error?.message || msg; } catch {}
+        modelMsg.text = `❌ خطای ${xhr.status}: ${msg}`;
+      }
+      finish();
+    };
+    xhr.onerror = () => { modelMsg.text = '❌ خطای شبکه یا قطع ارتباط'; finish(); };
+    xhr.onabort = () => { modelMsg.text += '\n\n*(متوقف شد)*'; finish(); };
+
+    xhr.send(JSON.stringify(body));
+  };
+
+  startChatAndStream();
 }
 
 function openSidebar() { $('sidebar').classList.add('open'); $('sidebarOverlay').classList.remove('hidden'); }
@@ -680,6 +851,24 @@ function init() {
   $('currentModelBadge').textContent = getActiveModel();
   renderChatList();
   renderMessages();
+
+  const msgBox = $('messagesContainer');
+  msgBox.addEventListener('scroll', () => {
+    const dist = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight;
+    userScrolledUp = dist > 60;
+    $('scrollBottomBtn').classList.toggle('hidden', !userScrolledUp);
+  });
+  $('scrollBottomBtn').onclick = () => {
+    userScrolledUp = false;
+    msgBox.scrollTop = msgBox.scrollHeight;
+    $('scrollBottomBtn').classList.add('hidden');
+  };
+
+  $('tokenBadge').onclick = () => {
+    const u = getChat()?.usage;
+    if (!u) return showToast('هنوز اطلاعات دقیق توکن از سرور دریافت نشده');
+    showToast(`ورودی: ${u.promptTokenCount || 0} | خروجی: ${u.candidatesTokenCount || 0} | تفکر: ${u.thoughtsTokenCount || 0} | کل: ${u.totalTokenCount || 0}`);
+  };
 
   $('menuBtn').onclick = openSidebar;
   $('closeSidebarBtn').onclick = closeSidebar;
@@ -718,18 +907,18 @@ function init() {
   $('clearAllDataBtn').onclick = () => {
     if (!confirm('همه گفتگوها پاک شوند؟')) return;
     chats = []; currentChatId = null; sessionMediaMap.clear(); lastUploadedXlsx = null;
-    saveChats(); renderChatList(); renderMessages();
+    saveChats(); renderChatList(); renderMessages(); updateTokenBadge();
     $('settingsModal').classList.add('hidden');
   };
 
   $('attachBtn').onclick = () => $('fileInput').click();
   $('fileInput').onchange = (e) => { if (e.target.files?.length) handleFiles(e.target.files); e.target.value = ''; };
   $('sendBtn').onclick = sendMessage;
-  $('stopBtn').onclick = () => abortCtrl?.abort();
+  $('stopBtn').onclick = () => activeXhr?.abort();
 
   $('promptInput').addEventListener('input', function () {
     this.style.height = 'auto';
-    this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+    this.style.height = Math.min(this.scrollHeight, 140) + 'px';
   });
 
   document.addEventListener('click', (e) => {
