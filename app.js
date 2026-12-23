@@ -1034,3 +1034,178 @@ createMessageEl = function (m, isStreaming = false) {
   applyAutoDir(el.querySelector('.msg-content'));
   return el;
 };
+
+function unhideCols(ws, fromCol, toCol) {
+  const s = typeof fromCol === 'string' ? colToNum(fromCol) : fromCol;
+  const e = typeof toCol === 'string' ? colToNum(toCol) : toCol;
+  for (let c = s; c <= e; c++) {
+    ws.getColumn(c).hidden = false;
+  }
+}
+
+copyColumnsBlock = function (ws, fromCol, toCol, fromRow, toRow, destStartCol) {
+  const sCol = typeof fromCol === 'string' ? colToNum(fromCol) : fromCol;
+  const eCol = typeof toCol === 'string' ? colToNum(toCol) : toCol;
+  const dCol = typeof destStartCol === 'string' ? colToNum(destStartCol) : destStartCol;
+  const offset = dCol - sCol;
+
+  for (let c = sCol; c <= eCol; c++) {
+    const dstCol = ws.getColumn(c + offset);
+    dstCol.hidden = false;
+    dstCol.width = ws.getColumn(c).width || 14;
+  }
+  for (let r = fromRow; r <= toRow; r++) {
+    const srcRow = ws.getRow(r);
+    srcRow.hidden = false;
+    if (srcRow.height) srcRow.height = srcRow.height;
+    for (let c = sCol; c <= eCol; c++) {
+      const sc = srcRow.getCell(c);
+      const dc = srcRow.getCell(c + offset);
+      if (sc.style) dc.style = JSON.parse(JSON.stringify(sc.style));
+      if (sc.value && typeof sc.value === 'object' && sc.value.formula) {
+        dc.value = { formula: shiftFormulaCols(sc.value.formula, offset) };
+      } else {
+        dc.value = sc.value;
+      }
+    }
+  }
+  const merges = [...(ws.model?.merges || [])];
+  for (const m of merges) {
+    const match = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+    if (!match) continue;
+    const c1 = colToNum(match[1]), r1 = +match[2], c2 = colToNum(match[3]), r2 = +match[4];
+    if (c1 >= sCol && c2 <= eCol && r1 >= fromRow && r2 <= toRow) {
+      const nr = `${numToCol(c1 + offset)}${r1}:${numToCol(c2 + offset)}${r2}`;
+      try { ws.unMergeCells(nr); } catch {}
+      try { ws.mergeCells(nr); } catch {}
+    }
+  }
+};
+
+runExcelJSBlock = async function (codeText, bar, btn) {
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded yet');
+  const oldErr = bar.querySelector('.excel-err-btn');
+  if (oldErr) oldErr.remove();
+  btn.disabled = true;
+  btn.textContent = '⏳ Building Excel...';
+  try {
+    const workbook = new window.ExcelJS.Workbook();
+    if (lastUploadedXlsx?.buffer) await workbook.xlsx.load(lastUploadedXlsx.buffer.slice(0));
+    const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+    const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', codeText);
+    const customName = await fn(workbook, window.ExcelJS, workbook.worksheets[0], copyColumnsBlock, unhideCols);
+    workbook.worksheets.forEach((s) => {
+      if (s.pageSetup?.fitToPage && s.properties) s.properties.outlineProperties = undefined;
+    });
+    const outBuffer = await workbook.xlsx.writeBuffer();
+    const baseName = lastUploadedXlsx?.name ? lastUploadedXlsx.name.replace(/\.xlsx$/i, '-edited.xlsx') : `gemini-excel-${Date.now()}.xlsx`;
+    const fileName = (typeof customName === 'string' && customName.trim()) ? (customName.endsWith('.xlsx') ? customName.trim() : customName.trim() + '.xlsx') : baseName;
+    downloadBlob(new Blob([outBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
+    showToast(`Downloaded ${fileName}`);
+  } catch (err) {
+    showToast('Excel error: ' + err.message);
+    const fixBtn = document.createElement('button');
+    fixBtn.className = 'excel-err-btn';
+    fixBtn.textContent = '🔧 Auto-fix error';
+    fixBtn.onclick = () => {
+      $('promptInput').value = `The previous exceljs script threw:\n${err.message}\nCheck full sheet layout and fix it inside \`\`\`exceljs.`;
+      sendMessage();
+    };
+    bar.appendChild(fixBtn);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚡ Run & Download Excel (.xlsx)';
+  }
+};
+
+inspectXlsxStructure = async function (buf, fileName) {
+  let text = `[Attached .xlsx COMPLETE inspection for ExcelJS: ${fileName}]\n`;
+  if (window.ExcelJS) {
+    try {
+      const wb = new window.ExcelJS.Workbook();
+      await wb.xlsx.load(buf.slice(0));
+      text += `TotalSheets: ${wb.worksheets.length}\n`;
+      for (let idx = 0; idx < wb.worksheets.length; idx++) {
+        const ws = wb.worksheets[idx];
+        setProgress(25 + ((idx + 1) / wb.worksheets.length) * 70, `Deep-scanning ${ws.name}...`);
+        const v0 = ws.views?.[0] || {};
+        const ps = ws.pageSetup || {};
+        const mg = ps.margins || {};
+        text += `\n=== Sheet ${idx + 1}: "${ws.name}" (rows:${ws.rowCount}, cols:${ws.columnCount}, RTL:${!!v0.rightToLeft}, gridLines:${v0.showGridLines !== false}, viewState:${v0.state || 'normal'}, frozen:${v0.xSplit || 0}x${v0.ySplit || 0}) ===\n`;
+        text += `PageSetup: paper=${ps.paperSize || 'auto'}, orient=${ps.orientation || 'auto'}, fitToPage=${!!ps.fitToPage}, fitW=${ps.fitToWidth ?? '-'}, fitH=${ps.fitToHeight ?? '-'}, scale=${ps.scale ?? '-'}, printArea=${ps.printArea || 'none'}, margins(L/R/T/B)=${mg.left ?? '-'}/${mg.right ?? '-'}/${mg.top ?? '-'}/${mg.bottom ?? '-'}\n`;
+
+        const hiddenCols = [], colWidths = [];
+        for (let c = 1; c <= 60; c++) {
+          const col = ws.getColumn(c);
+          if (col.hidden) hiddenCols.push(col.letter);
+          if (c <= Math.max(ws.columnCount || 16, 26)) colWidths.push(`${col.letter}:${Math.round(col.width || 9)}${col.hidden ? '(H)' : ''}`);
+        }
+        if (hiddenCols.length) text += `HIDDEN_COLUMNS (1..60): ${hiddenCols.join(', ')}\n`;
+        text += `ColWidths: ${colWidths.join(', ')}\n`;
+
+        const hiddenRows = [];
+        for (let r = 1; r <= Math.min(ws.rowCount, 180); r++) {
+          if (ws.getRow(r).hidden) hiddenRows.push(r);
+        }
+        if (hiddenRows.length) text += `HIDDEN_ROWS: ${hiddenRows.join(', ')}\n`;
+
+        const merges = ws.model?.merges || [];
+        if (merges.length) text += `Merges: ${merges.slice(0, 120).join(', ')}\n`;
+
+        const fonts = new Set(), numFmts = new Set();
+        for (let r = 1; r <= Math.min(ws.rowCount, 120); r++) {
+          const row = ws.getRow(r);
+          const cells = [];
+          for (let c = 1; c <= Math.min(ws.columnCount || 24, 34); c++) {
+            const cell = row.getCell(c);
+            if (cell.master && cell.master.address !== cell.address) continue;
+            const v = cell.value;
+            if (cell.font?.name) fonts.add(`${cell.font.name} ${cell.font.size || ''}pt${cell.font.bold ? ' bold' : ''}`);
+            if (cell.numFmt && cell.numFmt !== 'General') numFmts.add(cell.numFmt);
+            if (v !== null && v !== undefined && v !== '') {
+              let valStr = '';
+              if (typeof v === 'object' && v.formula) valStr = `=${v.formula} (res:${v.result ?? ''})`;
+              else if (typeof v === 'object' && v.richText) valStr = v.richText.map((t) => t.text).join('');
+              else valStr = String(v);
+              const meta = [];
+              if (cell.fill?.fgColor?.argb) meta.push(`bg:${cell.fill.fgColor.argb}`);
+              if (cell.font?.bold) meta.push('B');
+              if (cell.alignment?.wrapText) meta.push('wrap');
+              if (cell.border?.top || cell.border?.left) meta.push('brd');
+              cells.push(`${cell.address}:${valStr}${meta.length ? `[${meta.join(',')}]` : ''}`);
+            }
+          }
+          if (cells.length) text += `R${r}${row.height ? `(h:${Math.round(row.height)})` : ''}: ${cells.join(' | ')}\n`;
+        }
+        if (fonts.size) text += `FontsUsed: ${[...fonts].slice(0, 10).join(' | ')}\n`;
+        if (numFmts.size) text += `NumberFormats: ${[...numFmts].slice(0, 10).join(' | ')}\n`;
+      }
+      return { text: text.slice(0, 145000), sheetCount: wb.worksheets.length };
+    } catch {}
+  }
+  const wb2 = window.XLSX.read(buf, { type: 'array' });
+  wb2.SheetNames.forEach((name) => { text += `\n--- Sheet: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[name]).slice(0, 120000)}\n`; });
+  return { text, sheetCount: wb2.SheetNames.length };
+};
+
+buildCapabilityInstruction = function () {
+  const parts = [];
+  parts.push(`Reasoning & Execution Standard (Adaptive Top-Down):
+- Match effort to complexity: for simple or casual prompts, answer directly and concisely without overthinking.
+- For technical, analytical, file-editing, coding, or multi-constraint tasks, ALWAYS reason from the Whole down to the Details before writing the solution:
+  1. Holistic Scan: Inspect the entire structure, global constraints, hidden settings, units, RTL/LTR direction, dependencies, and boundary conditions first—never assume defaults.
+  2. Integrated Design: Plan how edits affect the whole layout, logic, or architecture so nothing conflicts, clips, or gets hidden.
+  3. Final Verification: Trace the complete result against every explicit and implicit requirement before outputting.
+
+ExcelJS Browser Capabilities:
+- Output complete JavaScript inside a \`\`\`exceljs code block for .xlsx edits or creation.
+- Predefined variables: workbook, ExcelJS, ws (first sheet), copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol), and unhideCols(ws, fromCol, toCol).
+- CRITICAL Excel checklist:
+  1. Inspect HIDDEN_COLUMNS, HIDDEN_ROWS, PageSetup.printArea, ColWidths, Merges, FontsUsed, and RTL first!
+  2. If adding/copying into columns marked hidden (e.g. col P+), ALWAYS unhide them with unhideCols(...) or copyColumnsBlock(...), and set readable widths.
+  3. If PageSetup.printArea is set and you expand columns/rows, update or clear ws.pageSetup.printArea so nothing is cropped when printing A4.
+  4. Match FontsUsed, NumberFormats, borders, and alignment from the original sheet. For single-page A4: ws.pageSetup = { ...ws.pageSetup, paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 }. No import/require/fs/writeFile.`);
+  if (settings.memory?.trim()) parts.push(`Global User Memory (always remember across chats):\n${settings.memory.trim()}`);
+  if (settings.systemPrompt?.trim()) parts.push(settings.systemPrompt.trim());
+  return parts.join('\n\n');
+};
