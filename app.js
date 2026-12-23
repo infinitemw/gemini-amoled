@@ -1209,3 +1209,280 @@ ExcelJS Browser Capabilities:
   if (settings.systemPrompt?.trim()) parts.push(settings.systemPrompt.trim());
   return parts.join('\n\n');
 };
+
+let isSending = false;
+
+async function fetchWithTimeout(url, opts = {}, ms = 5000) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctrl.signal }); }
+  finally { clearTimeout(id); }
+}
+
+runFreeWebSearch = async function (query) {
+  if (settings.serperKey?.trim()) {
+    try {
+      const res = await fetchWithTimeout('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': settings.serperKey.trim(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: query, num: 5 })
+      }, 5000);
+      if (res.ok) {
+        const d = await res.json();
+        const items = (d.organic || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.link, snippet: r.snippet }));
+        if (items.length) return items;
+      }
+    } catch {}
+  }
+  try {
+    const res = await fetchWithTimeout('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tavily-Access-Mode': 'keyless' },
+      body: JSON.stringify({ query, max_results: 5, search_depth: 'basic' })
+    }, 5000);
+    if (res.ok) {
+      const d = await res.json();
+      const items = (d.results || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.url, snippet: r.content }));
+      if (items.length) return items;
+    }
+  } catch {}
+  try {
+    const res = await fetchWithTimeout(`https://s.jina.ai/${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } }, 5000);
+    if (res.ok) {
+      const d = await res.json();
+      const items = (d.data || []).slice(0, 5).map((r) => ({ title: r.title, uri: r.url, snippet: (r.description || r.content || '').slice(0, 600) }));
+      if (items.length) return items;
+    }
+  } catch {}
+  return [];
+};
+
+sendMessage = function () {
+  if (isSending || activeXhr) return;
+  const text = $('promptInput').value.trim();
+  if (!text && !pendingAttachments.length) return;
+  if (!settings.apiKey.trim()) {
+    showToast('Please enter your Gemini API Key in Settings');
+    openSettings();
+    return;
+  }
+  if (!getChat()) createNewChat();
+  const chat = getChat();
+
+  isSending = true;
+  streamAborted = false;
+  $('sendBtn').classList.add('hidden');
+  $('stopBtn').classList.remove('hidden');
+
+  const userMsgId = 'u_' + Date.now();
+  const savedTextParts = [];
+  const inlineParts = [];
+  const attachmentsMeta = pendingAttachments.map((a) => a.label);
+
+  pendingAttachments.forEach((a) => {
+    if (a.kind === 'text') savedTextParts.push({ text: a.text });
+    else if (a.kind === 'inline') inlineParts.push({ inlineData: { mimeType: a.mimeType, data: a.data } });
+  });
+  if (inlineParts.length) sessionMediaMap.set(userMsgId, inlineParts);
+
+  const userMsg = { id: userMsgId, role: 'user', text: text || 'Analyze the attached file.', attachmentsMeta, savedTextParts };
+  if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
+  chat.messages.push(userMsg);
+
+  $('promptInput').value = '';
+  $('promptInput').style.height = 'auto';
+  pendingAttachments = [];
+  renderPendingAttachments();
+
+  const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', thinkSeconds: '0.0', sources: [] };
+  chat.messages.push(modelMsg);
+  userScrolledUp = false;
+  $('scrollBottomBtn').classList.add('hidden');
+  renderChatList();
+
+  const box = $('messagesContainer');
+  const welcome = $('welcomeScreen');
+  if (welcome) welcome.remove();
+  box.appendChild(createMessageEl(userMsg));
+  const streamEl = createMessageEl(modelMsg, true);
+  box.appendChild(streamEl);
+  box.scrollTop = box.scrollHeight;
+
+  const contentEl = streamEl.querySelector('.msg-content');
+  const thinkBox = streamEl.querySelector('.think-box');
+  const thinkTimerEl = streamEl.querySelector('.think-timer');
+  const thinkLabelEl = streamEl.querySelector('.think-label');
+  const thinkBodyEl = streamEl.querySelector('.think-body');
+  if (thinkBox) thinkBox.addEventListener('toggle', () => { thinkBox.dataset.userToggled = '1'; });
+
+  const startTime = performance.now();
+  const timerInt = setInterval(() => {
+    const sec = ((performance.now() - startTime) / 1000).toFixed(1);
+    modelMsg.thinkSeconds = sec;
+    if (thinkTimerEl) thinkTimerEl.textContent = sec + 's';
+  }, 100);
+
+  const runFlow = async () => {
+    if (settings.useSearch && text && !streamAborted) {
+      if (thinkLabelEl) thinkLabelEl.textContent = 'Searching the web...';
+      const searchSources = await runFreeWebSearch(text);
+      modelMsg.sources = searchSources;
+      if (searchSources.length) {
+        const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
+        userMsg.savedTextParts.push({ text: `[Live web search results — cite relevant URLs]\n${searchBlock}` });
+      }
+    }
+
+    if (streamAborted) { finishFlow({ aborted: true }); return; }
+
+    const contents = [];
+    for (const m of chat.messages.slice(0, -1)) {
+      const parts = [];
+      if (m.savedTextParts?.length) parts.push(...m.savedTextParts);
+      const media = sessionMediaMap.get(m.id);
+      if (media?.length) parts.push(...media);
+      else if (m.attachmentsMeta?.length && m.role === 'user' && !m.savedTextParts?.length) {
+        parts.push({ text: `[Previous attachment: ${m.attachmentsMeta.join(', ')}]` });
+      }
+      if (m.text) parts.push({ text: m.text });
+      if (parts.length) contents.push({ role: m.role, parts });
+    }
+
+    const model = getActiveModel();
+    const buildBody = (withThinking) => {
+      const b = {
+        contents,
+        systemInstruction: { parts: [{ text: buildCapabilityInstruction() }] },
+        generationConfig: { temperature: Number(settings.temperature) }
+      };
+      if (withThinking) {
+        const tc = { includeThoughts: true };
+        if (settings.thinkingLevel) tc.thinkingLevel = settings.thinkingLevel;
+        b.generationConfig.thinkingConfig = tc;
+      }
+      return b;
+    };
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+
+    const attemptRequest = (withThinking) => new Promise((resolve) => {
+      if (thinkLabelEl) thinkLabelEl.textContent = `Connecting to ${model}...`;
+      const xhr = new XMLHttpRequest();
+      activeXhr = xhr;
+      xhr.timeout = 90000;
+      xhr.open('POST', url);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.setRequestHeader('x-goog-api-key', settings.apiKey.trim());
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 4096) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          setProgress(pct, `Sending: ${(e.loaded / 1024).toFixed(0)} / ${(e.total / 1024).toFixed(0)} KB`);
+          if (thinkLabelEl) thinkLabelEl.textContent = `Uploading payload (${pct}%)...`;
+        }
+      };
+      xhr.upload.onload = () => {
+        if (!$('progressWrap').classList.contains('hidden')) {
+          setProgress(100, 'Sent. Waiting for model...');
+          setTimeout(hideProgress, 500);
+        }
+        if (thinkLabelEl && !modelMsg.thought && !modelMsg.text) {
+          thinkLabelEl.textContent = `Waiting for ${model}...`;
+        }
+      };
+
+      let seen = 0, sseBuf = '';
+      const processLine = (line) => {
+        if (!line.startsWith('data:')) return;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') return;
+        try {
+          const data = JSON.parse(jsonStr);
+          if (data.usageMetadata) { chat.usage = data.usageMetadata; updateTokenBadge(); }
+          const parts = data.candidates?.[0]?.content?.parts || [];
+          for (const p of parts) {
+            if (p.thought && p.text) {
+              modelMsg.thought += p.text;
+              if (thinkBox && !thinkBox.dataset.userToggled) thinkBox.open = true;
+              if (thinkLabelEl) thinkLabelEl.textContent = extractThoughtStage(modelMsg.thought);
+              if (thinkBodyEl) {
+                thinkBodyEl.innerHTML = renderMarkdown(modelMsg.thought);
+                thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+              }
+            } else if (p.text) {
+              modelMsg.text += p.text;
+              if (thinkLabelEl) thinkLabelEl.textContent = modelMsg.thought ? `Thought · Writing response...` : 'Writing response...';
+              contentEl.innerHTML = renderMarkdown(modelMsg.text);
+            }
+          }
+          if (!userScrolledUp) box.scrollTop = box.scrollHeight;
+        } catch {}
+      };
+
+      xhr.onprogress = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const chunk = xhr.responseText.slice(seen);
+          seen = xhr.responseText.length;
+          sseBuf += chunk;
+          const lines = sseBuf.split(/\r?\n/);
+          sseBuf = lines.pop() || '';
+          lines.forEach(processLine);
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          sseBuf += xhr.responseText.slice(seen);
+          sseBuf.split(/\r?\n/).forEach(processLine);
+          resolve({ ok: true });
+        } else {
+          let msg = xhr.responseText;
+          try { msg = JSON.parse(xhr.responseText)?.error?.message || msg; } catch {}
+          resolve({ ok: false, status: xhr.status, msg });
+        }
+      };
+      xhr.onerror = () => resolve({ ok: false, status: 0, msg: 'Network error (check VPN)' });
+      xhr.ontimeout = () => resolve({ ok: false, status: 408, msg: 'Request timed out (90s) — check VPN' });
+      xhr.onabort = () => resolve({ ok: false, aborted: true });
+      xhr.send(JSON.stringify(buildBody(withThinking)));
+    });
+
+    let result = await attemptRequest(true);
+    if (!result.ok && result.status === 400 && /thinking/i.test(result.msg || '') && !streamAborted) {
+      result = await attemptRequest(false);
+    }
+    for (let retry = 1; retry <= 2 && !result.ok && result.status === 503 && !streamAborted && !result.aborted; retry++) {
+      if (thinkLabelEl) thinkLabelEl.textContent = `503 busy — retrying (${retry}/2)...`;
+      await new Promise((r) => setTimeout(r, 2500));
+      if (streamAborted) break;
+      modelMsg.text = ''; modelMsg.thought = '';
+      result = await attemptRequest(true);
+    }
+    finishFlow(result);
+  };
+
+  function finishFlow(result) {
+    clearInterval(timerInt);
+    activeXhr = null;
+    isSending = false;
+    hideProgress();
+    $('stopBtn').classList.add('hidden');
+    $('sendBtn').classList.remove('hidden');
+
+    if (result.aborted || streamAborted) modelMsg.text += '\n\n*(Stopped)*';
+    else if (!result.ok) modelMsg.text = `❌ Error ${result.status}: ${result.msg}`;
+    else if (!modelMsg.text && !modelMsg.thought) modelMsg.text = 'No response received.';
+
+    saveChats();
+    const prevTop = box.scrollTop;
+    const finalEl = createMessageEl(modelMsg, false);
+    streamEl.replaceWith(finalEl);
+    if (userScrolledUp) box.scrollTop = prevTop;
+    else box.scrollTop = box.scrollHeight;
+    updateTokenBadge();
+  }
+
+  runFlow();
+};
+
+$('sendBtn').onclick = sendMessage;
+$('stopBtn').onclick = () => { streamAborted = true; activeXhr?.abort(); };
