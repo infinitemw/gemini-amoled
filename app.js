@@ -973,3 +973,64 @@ function init() {
 }
 
 document.addEventListener('DOMContentLoaded', init);
+
+function applyAutoDir(root) {
+  if (!root) return;
+  root.querySelectorAll('p, li, h1, h2, h3, h4, ul, ol, table').forEach((el) => {
+    const hasFa = /[\u0600-\u06FF]/.test(el.textContent || '');
+    el.setAttribute('dir', hasFa ? 'rtl' : 'ltr');
+  });
+}
+
+renderMarkdown = function (md) {
+  if (!md) return '';
+  if (!window.marked || !window.DOMPurify) {
+    return `<pre style="white-space:pre-wrap">${escapeHtml(md)}</pre>`;
+  }
+  const codeSlots = [];
+  let safe = md.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => {
+    codeSlots.push(m);
+    return `@@CODE_${codeSlots.length - 1}@@`;
+  });
+
+  const mathSlots = [];
+  safe = safe.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<!\\)\$([^$\n]+?)\$/g, (m, d1, d2, d3, d4) => {
+    const display = !!(d1 || d2);
+    const expr = (d1 || d2 || d3 || d4 || '').trim();
+    if (!expr) return m;
+    mathSlots.push({ expr, display });
+    return `@@MATH_${mathSlots.length - 1}@@`;
+  });
+
+  safe = safe.replace(/@@CODE_(\d+)@@/g, (_, i) => codeSlots[Number(i)]);
+  window.marked.setOptions({ gfm: true, breaks: true });
+  let html = window.DOMPurify.sanitize(window.marked.parse(safe), { ADD_ATTR: ['target', 'rel'] });
+
+  html = html.replace(/@@MATH_(\d+)@@/g, (_, i) => {
+    const item = mathSlots[Number(i)];
+    if (!item) return '';
+    if (window.katex) {
+      try {
+        const rendered = window.katex.renderToString(item.expr, { displayMode: item.display, throwOnError: false });
+        return item.display
+          ? `<div class="math-block" dir="ltr">${rendered}</div>`
+          : `<span class="math-inline" dir="ltr">${rendered}</span>`;
+      } catch {}
+    }
+    return `<code dir="ltr">${escapeHtml(item.expr)}</code>`;
+  });
+  return html;
+};
+
+const _origEnhance = enhanceRichElements;
+enhanceRichElements = function (bubble) {
+  _origEnhance(bubble);
+  applyAutoDir(bubble.querySelector('.msg-content'));
+};
+
+const _origCreateMessageEl = createMessageEl;
+createMessageEl = function (m, isStreaming = false) {
+  const el = _origCreateMessageEl(m, isStreaming);
+  applyAutoDir(el.querySelector('.msg-content'));
+  return el;
+};

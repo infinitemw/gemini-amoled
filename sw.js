@@ -1,4 +1,4 @@
-const CACHE = 'gemini-amoled-v4';
+const CACHE = 'gemini-amoled-v5';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {

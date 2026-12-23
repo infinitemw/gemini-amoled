@@ -196,3 +196,10 @@ html, body {
   .topbar, .composer-wrap, .msg-actions, .table-tools, .code-actions, .sidebar, .scroll-bottom-btn { display: none !important; }
   .app, .messages { height: auto !important; overflow: visible !important; }
 }
+
+html, body { font-family: 'Vazirmatn', 'Inter', system-ui, sans-serif; }
+.bubble p, .bubble li, .bubble h1, .bubble h2, .bubble h3, .bubble h4 { unicode-bidi: plaintext; }
+.bubble th, .bubble td { text-align: start; }
+.math-inline { display: inline-block; direction: ltr; unicode-bidi: isolate; margin: 0 3px; vertical-align: middle; }
+.math-block { display: block; direction: ltr; unicode-bidi: isolate; overflow-x: auto; padding: 6px 0; text-align: center; }
+.katex { font-size: 1em; color: #f3f4f6; }
