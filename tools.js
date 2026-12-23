@@ -594,3 +594,51 @@ document.addEventListener('DOMContentLoaded', () => {
   $('b64EncBtn').onclick = () => { $('b64Input').value = btoa(unescape(encodeURIComponent($('b64Input').value))); };
   $('b64DecBtn').onclick = () => { try { $('b64Input').value = decodeURIComponent(escape(atob($('b64Input').value.trim()))); } catch { showToast('Invalid Base64'); } };
 });
+
+const _origExtractCode = extractCodeByLang;
+extractCodeByLang = function (text, langs) {
+  const found = _origExtractCode(text, langs);
+  if (found) return found;
+  if (langs.includes('exceljs') && /(workbook|ExcelJS|copyColumnsBlock|unhideCols|getWorksheet|getCell|getColumn)\b/.test(text)) {
+    return text;
+  }
+  return '';
+};
+
+analyzeBuildText = function () {
+  const txt = $('buildInput').value;
+  const proj = parseProjectFiles(txt);
+  const hasExcel = !!extractCodeByLang(txt, ['exceljs']);
+  const hasTables = /^\s*\|.+\|\s*$/m.test(txt);
+  const tags = [];
+  if (hasExcel) tags.push('ExcelJS script');
+  if (proj.length) tags.push(`${proj.length} file(s) for ZIP`);
+  if (hasTables) tags.push('Markdown table(s)');
+  $('buildDetected').textContent = tags.length ? 'Detected: ' + tags.join(' · ') : 'Paste AI Studio response below';
+  $('zipFilesList').innerHTML = proj.length ? proj.map((f) => `• ${f.path} (${f.content.length} chars)`).join('<br>') : '';
+};
+
+runExcelScript = async function () {
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded');
+  let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
+  if (!code) return showToast('No exceljs or js code block found');
+  code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
+  $('excelErrorBox').classList.add('hidden');
+  try {
+    const wb = new window.ExcelJS.Workbook();
+    if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
+    const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+    const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`);
+    const customName = await fn(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
+    wb.worksheets.forEach((s) => { if (s.pageSetup?.fitToPage && s.properties) s.properties.outlineProperties = undefined; });
+    const outBuf = await wb.xlsx.writeBuffer();
+    const base = loadedXlsx?.name ? loadedXlsx.name.replace(/\.xlsx$/i, '-edited.xlsx') : `output-${Date.now()}.xlsx`;
+    const fileName = (typeof customName === 'string' && customName.trim()) ? (customName.endsWith('.xlsx') ? customName.trim() : customName.trim() + '.xlsx') : base;
+    downloadBlob(new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
+    showToast(`Downloaded ${fileName}`);
+  } catch (err) {
+    lastExcelError = err.message;
+    $('excelErrorText').textContent = 'ExcelJS Error: ' + err.message;
+    $('excelErrorBox').classList.remove('hidden');
+  }
+};
