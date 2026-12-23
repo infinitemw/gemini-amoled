@@ -1486,3 +1486,482 @@ sendMessage = function () {
 
 $('sendBtn').onclick = sendMessage;
 $('stopBtn').onclick = () => { streamAborted = true; activeXhr?.abort(); };
+
+const IDB_NAME = 'gemini_amoled_media';
+function openMediaDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('media')) req.result.createObjectStore('media'); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function saveMediaToDB(key, parts) {
+  try {
+    const db = await openMediaDB();
+    await new Promise((res, rej) => {
+      const tx = db.transaction('media', 'readwrite');
+      tx.objectStore('media').put(parts, key);
+      tx.oncomplete = res; tx.onerror = rej;
+    });
+  } catch {}
+}
+async function loadMediaFromDB(key) {
+  try {
+    const db = await openMediaDB();
+    return await new Promise((res) => {
+      const req = db.transaction('media', 'readonly').objectStore('media').get(key);
+      req.onsuccess = () => res(req.result || null);
+      req.onerror = () => res(null);
+    });
+  } catch { return null; }
+}
+
+function compressImageFile(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const maxDim = 1600;
+      let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (w > maxDim || h > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      const outUrl = canvas.toDataURL('image/jpeg', 0.85);
+      resolve({ mimeType: 'image/jpeg', data: outUrl.split(',')[1] });
+    };
+    img.onerror = async () => {
+      URL.revokeObjectURL(url);
+      const dataUrl = await readFileWithProgress(file, 'dataURL');
+      resolve({ mimeType: file.type || 'image/jpeg', data: String(dataUrl).split(',')[1] });
+    };
+    img.src = url;
+  });
+}
+
+handleFiles = async function (files) {
+  for (const file of files) {
+    setProgress(5, `Preparing ${file.name}...`);
+    const ext = file.name.split('.').pop().toLowerCase();
+    try {
+      if (ext === 'xlsx') {
+        const buf = await readFileWithProgress(file, 'arrayBuffer');
+        lastUploadedXlsx = { name: file.name, buffer: buf.slice(0) };
+        const info = await inspectXlsxStructure(buf, file.name);
+        setProgress(100, `Ready: ${file.name}`);
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${info.sheetCount} sheets)`, text: info.text });
+      } else if (['xls', 'ods', 'csv'].includes(ext)) {
+        if (!window.XLSX) { showToast('SheetJS not ready'); continue; }
+        const buf = await readFileWithProgress(file, 'arrayBuffer');
+        const wb = window.XLSX.read(buf, { type: 'array' });
+        let text = `[Spreadsheet: ${file.name}]\n`;
+        wb.SheetNames.forEach((name) => { text += `\n--- Sheet: ${name} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[name]).slice(0, 120000)}\n`; });
+        pendingAttachments.push({ kind: 'text', label: `📊 ${file.name} (${wb.SheetNames.length} sheets)`, text });
+      } else if (file.type.startsWith('image/')) {
+        setProgress(40, `Compressing ${file.name}...`);
+        const imgData = await compressImageFile(file);
+        setProgress(100, `Ready: ${file.name}`);
+        pendingAttachments.push({ kind: 'inline', label: `🖼 ${file.name}`, mimeType: imgData.mimeType, data: imgData.data });
+      } else if (ext === 'pdf') {
+        if (file.size > 18 * 1024 * 1024) { showToast(`${file.name} exceeds 18MB`); continue; }
+        const dataUrl = await readFileWithProgress(file, 'dataURL');
+        pendingAttachments.push({ kind: 'inline', label: `📕 ${file.name}`, mimeType: 'application/pdf', data: String(dataUrl).split(',')[1] });
+      } else {
+        const txt = await readFileWithProgress(file, 'text');
+        pendingAttachments.push({ kind: 'text', label: `📄 ${file.name}`, text: `[File: ${file.name}]\n\`\`\`\n${txt.slice(0, 120000)}\n\`\`\`` });
+      }
+    } catch { showToast(`Failed to read ${file.name}`); }
+  }
+  setTimeout(hideProgress, 400);
+  renderPendingAttachments();
+};
+
+saveChats = function () {
+  const clean = chats.slice(0, 40).map((c) => ({
+    ...c,
+    usage: c.usage || null,
+    messages: c.messages.map((m) => ({
+      id: m.id, role: m.role, text: m.text, thought: m.thought || '',
+      thinkSeconds: m.thinkSeconds || '', sources: m.sources || [],
+      attachmentsMeta: m.attachmentsMeta || [], savedTextParts: m.savedTextParts || [],
+      hasMedia: !!m.hasMedia, failed: !!m.failed
+    }))
+  }));
+  try { localStorage.setItem(STORAGE_CHATS, JSON.stringify(clean)); } catch { showToast('Browser storage full'); }
+};
+
+createMessageEl = function (m, isStreaming = false) {
+  const wrap = document.createElement('div');
+  wrap.className = `msg ${m.role}`;
+  wrap.dataset.id = m.id;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.setAttribute('dir', 'auto');
+
+  if (m.attachmentsMeta?.length) {
+    const attDiv = document.createElement('div');
+    attDiv.className = 'msg-att-list';
+    m.attachmentsMeta.forEach((a) => {
+      const b = document.createElement('span');
+      b.className = 'att-badge';
+      b.textContent = a;
+      attDiv.appendChild(b);
+    });
+    bubble.appendChild(attDiv);
+  }
+
+  if (m.role === 'model' && (m.thought || isStreaming)) {
+    const det = document.createElement('details');
+    det.className = 'think-box';
+    if ((isStreaming && m.thought) || (m.failed && m.thought)) det.open = true;
+    const sum = document.createElement('summary');
+    const stage = isStreaming ? extractThoughtStage(m.thought) : `Thought for ${m.thinkSeconds || '0.0'}s`;
+    sum.innerHTML = `<span class="think-left"><span class="think-chev">▾</span>${isStreaming ? '<span class="pulse-dot"></span>' : '✦'}<span class="think-label">${escapeHtml(stage)}</span></span><span class="think-timer">${m.thinkSeconds ? m.thinkSeconds + 's' : '0.0s'}</span>`;
+    const tBody = document.createElement('div');
+    tBody.className = 'think-body';
+    tBody.innerHTML = renderMarkdown(m.thought || 'Waiting for model...');
+    det.append(sum, tBody);
+    bubble.appendChild(det);
+  }
+
+  const contentDiv = document.createElement('div');
+  contentDiv.className = 'msg-content';
+  contentDiv.innerHTML = m.role === 'user'
+    ? `<p style="white-space:pre-wrap;margin:0">${escapeHtml(m.text)}</p>`
+    : renderMarkdown(m.text || (isStreaming ? '...' : ''));
+  bubble.appendChild(contentDiv);
+
+  if (m.sources?.length) {
+    const srcDiv = document.createElement('div');
+    srcDiv.className = 'sources-box';
+    m.sources.forEach((s) => {
+      const a = document.createElement('a');
+      a.className = 'source-link';
+      a.href = s.uri; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = '🔗 ' + (s.title || 'Source');
+      srcDiv.appendChild(a);
+    });
+    bubble.appendChild(srcDiv);
+  }
+
+  if (m.role === 'model' && !isStreaming) {
+    enhanceRichElements(bubble);
+    applyAutoDir(contentDiv);
+  }
+  wrap.appendChild(bubble);
+
+  if (m.role === 'model' && !isStreaming) {
+    const hasCode = bubble.querySelectorAll('.code-block').length > 0;
+    const act = document.createElement('div');
+    act.className = 'msg-actions';
+    act.innerHTML = `
+      ${m.failed ? '<button class="mini-btn retry-btn" data-act="retry">🔄 Retry</button>' : ''}
+      ${m.text ? '<button class="mini-btn" data-act="copy">📋 Copy</button>' : ''}
+      ${hasCode ? '<button class="mini-btn" data-act="zip">📦 ZIP</button>' : ''}
+      ${m.text ? '<button class="mini-btn" data-act="xlsx">📊 Excel</button><button class="mini-btn" data-act="md">📄 MD</button><button class="mini-btn" data-act="pdf">🖨 PDF</button>' : ''}
+    `;
+    act.onclick = (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      const a = btn.dataset.act;
+      if (a === 'retry') retryLastMessage(m.id);
+      if (a === 'copy') { navigator.clipboard.writeText(m.text); showToast('Copied'); }
+      if (a === 'zip') exportCodeAsZip(bubble);
+      if (a === 'xlsx') exportMessageToExcel(m, bubble);
+      if (a === 'md') downloadBlob(new Blob([m.text], { type: 'text/markdown;charset=utf-8' }), `gemini-${m.id}.md`);
+      if (a === 'pdf') window.print();
+    };
+    wrap.appendChild(act);
+  }
+  return wrap;
+};
+
+function retryLastMessage(failedMsgId) {
+  const chat = getChat();
+  if (!chat || isSending) return;
+  const idx = chat.messages.findIndex((x) => x.id === failedMsgId);
+  if (idx > 0 && chat.messages[idx - 1].role === 'user') {
+    const prevUser = chat.messages[idx - 1];
+    chat.messages.splice(idx - 1, 2);
+    saveChats();
+    executeSend(prevUser);
+  }
+}
+
+async function executeSend(prebuiltUserMsg) {
+  if (isSending || activeXhr) return;
+  const text = prebuiltUserMsg ? prebuiltUserMsg.text : $('promptInput').value.trim();
+  if (!prebuiltUserMsg && !text && !pendingAttachments.length) return;
+  if (!settings.apiKey.trim()) { showToast('Enter Gemini API Key in Settings'); openSettings(); return; }
+  if (!getChat()) createNewChat();
+  const chat = getChat();
+
+  isSending = true;
+  streamAborted = false;
+  $('sendBtn').classList.add('hidden');
+  $('stopBtn').classList.remove('hidden');
+
+  let userMsg = prebuiltUserMsg;
+  if (!userMsg) {
+    const userMsgId = 'u_' + Date.now();
+    const savedTextParts = [];
+    const inlineParts = [];
+    const attachmentsMeta = pendingAttachments.map((a) => a.label);
+    pendingAttachments.forEach((a) => {
+      if (a.kind === 'text') savedTextParts.push({ text: a.text });
+      else if (a.kind === 'inline') inlineParts.push({ inlineData: { mimeType: a.mimeType, data: a.data } });
+    });
+    if (inlineParts.length) {
+      sessionMediaMap.set(userMsgId, inlineParts);
+      saveMediaToDB(userMsgId, inlineParts);
+    }
+    userMsg = { id: userMsgId, role: 'user', text: text || 'Analyze the attached file.', attachmentsMeta, savedTextParts, hasMedia: inlineParts.length > 0 };
+    if (chat.messages.length === 0 && text) chat.title = text.slice(0, 36);
+    $('promptInput').value = '';
+    $('promptInput').style.height = 'auto';
+    pendingAttachments = [];
+    renderPendingAttachments();
+  }
+  chat.messages.push(userMsg);
+
+  const modelMsg = { id: 'm_' + (Date.now() + 1), role: 'model', text: '', thought: '', thinkSeconds: '0.0', sources: [], failed: false };
+  chat.messages.push(modelMsg);
+  userScrolledUp = false;
+  $('scrollBottomBtn').classList.add('hidden');
+  renderChatList();
+  renderMessages();
+
+  const box = $('messagesContainer');
+  const streamEl = box.querySelector(`[data-id="${modelMsg.id}"]`);
+  streamEl.replaceWith(createMessageEl(modelMsg, true));
+  const activeEl = box.querySelector(`[data-id="${modelMsg.id}"]`);
+  box.scrollTop = box.scrollHeight;
+
+  const contentEl = activeEl.querySelector('.msg-content');
+  const thinkBox = activeEl.querySelector('.think-box');
+  const thinkTimerEl = activeEl.querySelector('.think-timer');
+  const thinkLabelEl = activeEl.querySelector('.think-label');
+  const thinkBodyEl = activeEl.querySelector('.think-body');
+  if (thinkBox) thinkBox.addEventListener('toggle', () => { thinkBox.dataset.userToggled = '1'; });
+
+  const startTime = performance.now();
+  const timerInt = setInterval(() => {
+    const sec = ((performance.now() - startTime) / 1000).toFixed(1);
+    modelMsg.thinkSeconds = sec;
+    if (thinkTimerEl) thinkTimerEl.textContent = sec + 's';
+  }, 100);
+
+  if (settings.useSearch && text && !streamAborted && !prebuiltUserMsg) {
+    if (thinkLabelEl) thinkLabelEl.textContent = 'Searching the web...';
+    const searchSources = await runFreeWebSearch(text);
+    modelMsg.sources = searchSources;
+    if (searchSources.length) {
+      const searchBlock = searchSources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.uri}\n${s.snippet}`).join('\n\n');
+      userMsg.savedTextParts.push({ text: `[Live web search results — cite relevant URLs]\n${searchBlock}` });
+    }
+  }
+
+  const contents = [];
+  for (const m of chat.messages.slice(0, -1)) {
+    if (m.role === 'model' && (m.failed || !m.text)) continue;
+    const parts = [];
+    if (m.savedTextParts?.length) parts.push(...m.savedTextParts);
+    if (m.hasMedia) {
+      let media = sessionMediaMap.get(m.id);
+      if (!media) {
+        media = await loadMediaFromDB(m.id);
+        if (media) sessionMediaMap.set(m.id, media);
+      }
+      if (media?.length) parts.push(...media);
+    }
+    if (m.text) parts.push({ text: m.text });
+    if (!parts.length) continue;
+    if (contents.length && contents[contents.length - 1].role === m.role) {
+      contents[contents.length - 1].parts.push(...parts);
+    } else {
+      contents.push({ role: m.role, parts });
+    }
+  }
+
+  const model = getActiveModel();
+  const buildBody = (withThinking) => {
+    const b = {
+      contents,
+      systemInstruction: { parts: [{ text: buildCapabilityInstruction() }] },
+      generationConfig: { temperature: Number(settings.temperature) }
+    };
+    if (withThinking) {
+      const tc = { includeThoughts: true };
+      if (settings.thinkingLevel) tc.thinkingLevel = settings.thinkingLevel;
+      b.generationConfig.thinkingConfig = tc;
+    }
+    return b;
+  };
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+  let finishReason = '';
+
+  const attemptRequest = (withThinking) => new Promise((resolve) => {
+    finishReason = '';
+    if (thinkLabelEl) thinkLabelEl.textContent = `Connecting to ${model}...`;
+    const xhr = new XMLHttpRequest();
+    activeXhr = xhr;
+    xhr.timeout = 95000;
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('x-goog-api-key', settings.apiKey.trim());
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 4096) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        setProgress(pct, `Uploading: ${(e.loaded / 1024).toFixed(0)} / ${(e.total / 1024).toFixed(0)} KB`);
+        if (thinkLabelEl) thinkLabelEl.textContent = `Uploading (${pct}%)...`;
+      }
+    };
+    xhr.upload.onload = () => {
+      if (!$('progressWrap').classList.contains('hidden')) {
+        setProgress(100, 'Sent. Waiting for model...');
+        setTimeout(hideProgress, 400);
+      }
+      if (thinkLabelEl && !modelMsg.thought && !modelMsg.text) thinkLabelEl.textContent = `Waiting for ${model}...`;
+    };
+
+    let seen = 0, sseBuf = '';
+    const processLine = (line) => {
+      if (!line.startsWith('data:')) return;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr || jsonStr === '[DONE]') return;
+      try {
+        const data = JSON.parse(jsonStr);
+        if (data.usageMetadata) { chat.usage = data.usageMetadata; updateTokenBadge(); }
+        const cand = data.candidates?.[0];
+        if (cand?.finishReason) finishReason = cand.finishReason;
+        const parts = cand?.content?.parts || [];
+        for (const p of parts) {
+          if (p.thought && p.text) {
+            modelMsg.thought += p.text;
+            if (thinkBox && !thinkBox.dataset.userToggled) thinkBox.open = true;
+            if (thinkLabelEl) thinkLabelEl.textContent = extractThoughtStage(modelMsg.thought);
+            if (thinkBodyEl) {
+              thinkBodyEl.innerHTML = renderMarkdown(modelMsg.thought);
+              thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+            }
+          } else if (p.text) {
+            modelMsg.text += p.text;
+            if (thinkLabelEl) thinkLabelEl.textContent = 'Writing response...';
+            contentEl.innerHTML = renderMarkdown(modelMsg.text);
+          }
+        }
+        if (!userScrolledUp) box.scrollTop = box.scrollHeight;
+      } catch {}
+    };
+
+    xhr.onprogress = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        sseBuf += xhr.responseText.slice(seen);
+        seen = xhr.responseText.length;
+        const lines = sseBuf.split(/\r?\n/);
+        sseBuf = lines.pop() || '';
+        lines.forEach(processLine);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        sseBuf += xhr.responseText.slice(seen);
+        sseBuf.split(/\r?\n/).forEach(processLine);
+        resolve({ ok: true });
+      } else {
+        let msg = xhr.responseText;
+        try { msg = JSON.parse(xhr.responseText)?.error?.message || msg; } catch {}
+        resolve({ ok: false, status: xhr.status, msg });
+      }
+    };
+    xhr.onerror = () => resolve({ ok: false, status: 0, msg: 'Network error (check VPN)' });
+    xhr.ontimeout = () => resolve({ ok: false, status: 408, msg: 'Timed out (95s) — try Thinking: medium or low' });
+    xhr.onabort = () => resolve({ ok: false, aborted: true });
+    xhr.send(JSON.stringify(buildBody(withThinking)));
+  });
+
+  let result = await attemptRequest(true);
+  if (!result.ok && result.status === 400 && /thinking/i.test(result.msg || '') && !streamAborted) {
+    result = await attemptRequest(false);
+  }
+  if (result.ok && !modelMsg.text && !finishReason && !streamAborted) {
+    if (thinkLabelEl) thinkLabelEl.textContent = 'Stream cut by VPN — retrying...';
+    await new Promise((r) => setTimeout(r, 1500));
+    if (!streamAborted) { modelMsg.thought = ''; result = await attemptRequest(true); }
+  }
+  for (let retry = 1; retry <= 2 && !result.ok && result.status === 503 && !streamAborted && !result.aborted; retry++) {
+    if (thinkLabelEl) thinkLabelEl.textContent = `503 busy — retrying (${retry}/2)...`;
+    await new Promise((r) => setTimeout(r, 2500));
+    if (streamAborted) break;
+    modelMsg.text = ''; modelMsg.thought = '';
+    result = await attemptRequest(true);
+  }
+
+  clearInterval(timerInt);
+  activeXhr = null;
+  isSending = false;
+  hideProgress();
+  $('stopBtn').classList.add('hidden');
+  $('sendBtn').classList.remove('hidden');
+
+  if (result.aborted || streamAborted) {
+    modelMsg.text += '\n\n*(Stopped)*';
+    modelMsg.failed = true;
+  } else if (!result.ok) {
+    modelMsg.text = `❌ Error ${result.status}: ${result.msg}`;
+    modelMsg.failed = true;
+  } else if (!modelMsg.text) {
+    modelMsg.failed = true;
+    modelMsg.text = finishReason
+      ? `⚠️ Model stopped before answering (finishReason: ${finishReason}). Try switching Thinking to **medium** or **low** above.`
+      : `⚠️ Stream disconnected by VPN while thinking. Tap **Retry** below or switch Thinking to **medium/low**.`;
+  }
+
+  saveChats();
+  const prevTop = box.scrollTop;
+  activeEl.replaceWith(createMessageEl(modelMsg, false));
+  if (userScrolledUp) box.scrollTop = prevTop;
+  else box.scrollTop = box.scrollHeight;
+  updateTokenBadge();
+}
+
+sendMessage = () => executeSend(null);
+$('sendBtn').onclick = sendMessage;
+
+(function setupThinkPill() {
+  if ($('thinkingBadge')) return;
+  const pill = document.createElement('button');
+  pill.id = 'thinkingBadge';
+  pill.className = 'think-pill';
+  pill.title = 'Tap to cycle Thinking Level';
+  const levels = ['', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+  const labels = { '': 'auto', minimal: 'min', low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh' };
+  const refresh = () => { pill.textContent = labels[settings.thinkingLevel || ''] || 'auto'; };
+  refresh();
+  pill.onclick = () => {
+    const idx = levels.indexOf(settings.thinkingLevel || '');
+    settings.thinkingLevel = levels[(idx + 1) % levels.length];
+    saveSettings();
+    refresh();
+    showToast(`Thinking: ${settings.thinkingLevel || 'auto (default)'}`);
+  };
+  $('tokenBadge').after(pill);
+  const origSave = $('saveSettingsBtn').onclick;
+  $('saveSettingsBtn').onclick = () => { origSave(); refresh(); };
+  $('clearAllDataBtn').onclick = () => {
+    if (!confirm('Delete all chats & saved images?')) return;
+    chats = []; currentChatId = null; sessionMediaMap.clear(); lastUploadedXlsx = null;
+    try { indexedDB.deleteDatabase(IDB_NAME); } catch {}
+    saveChats(); renderChatList(); renderMessages(); updateTokenBadge();
+    $('settingsModal').classList.add('hidden');
+  };
+})();

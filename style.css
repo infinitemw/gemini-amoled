@@ -203,3 +203,11 @@ html, body { font-family: 'Vazirmatn', 'Inter', system-ui, sans-serif; }
 .math-inline { display: inline-block; direction: ltr; unicode-bidi: isolate; margin: 0 3px; vertical-align: middle; }
 .math-block { display: block; direction: ltr; unicode-bidi: isolate; overflow-x: auto; padding: 6px 0; text-align: center; }
 .katex { font-size: 1em; color: #f3f4f6; }
+
+.think-pill {
+  background: #0d0a1a; color: #c4b5fd; border: 0.5px solid #2e2459;
+  border-radius: 999px; padding: 2px 7px; font-size: 11px; font-family: monospace; cursor: pointer;
+}
+.think-chev { font-size: 10px; color: #a78bfa; margin-inline-end: 2px; transition: transform 0.15s; }
+.think-box[open] .think-chev { transform: rotate(180deg); }
+.retry-btn { background: #1e1b4b !important; color: #c7d2fe !important; border-color: #4338ca !important; }
