@@ -99,3 +99,8 @@ textarea { resize: vertical; line-height: 1.5; }
   .print-only th, .print-only td { border: 1px solid #999; padding: 5px 8px; }
   .print-only .katex { color: #000 !important; }
 }
+
+.artifact-wrap, #artifactFrame {
+  background: #000000 !important;
+  color-scheme: dark;
+}

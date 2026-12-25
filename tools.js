@@ -642,3 +642,63 @@ runExcelScript = async function () {
     $('excelErrorBox').classList.remove('hidden');
   }
 };
+
+document.addEventListener('DOMContentLoaded', () => {
+  const frame = $('artifactFrame');
+  if (frame && !frame.getAttribute('srcdoc')) {
+    frame.srcdoc = '<!doctype html><html><body style="margin:0;background:#000;color:#666;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;font-size:13px">Paste HTML / Game / Canvas / SVG code above and tap Run</body></html>';
+  }
+
+  const runBtn = $('runArtifactBtn');
+  if (runBtn && !$('recordCanvasBtn')) {
+    const recBtn = document.createElement('button');
+    recBtn.id = 'recordCanvasBtn';
+    recBtn.className = 'btn sm';
+    recBtn.textContent = '🎬 Record (5s)';
+    recBtn.onclick = () => {
+      try {
+        const doc = frame.contentDocument;
+        const canvas = doc?.querySelector('canvas');
+        if (!canvas || !canvas.captureStream) return showToast('No <canvas> animation found in preview');
+        const stream = canvas.captureStream(30);
+        const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+        const chunks = [];
+        rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+        rec.onstop = () => {
+          downloadBlob(new Blob(chunks, { type: 'video/webm' }), `animation-${Date.now()}.webm`);
+          recBtn.textContent = '🎬 Record (5s)';
+          showToast('Video (.webm) downloaded');
+        };
+        rec.start();
+        recBtn.textContent = '⏺ Recording...';
+        setTimeout(() => rec.stop(), 5000);
+      } catch (e) { showToast('Record error: ' + e.message); }
+    };
+
+    const svgBtn = document.createElement('button');
+    svgBtn.id = 'svgPngBtn';
+    svgBtn.className = 'btn sm';
+    svgBtn.textContent = '🖼 SVG → PNG';
+    svgBtn.onclick = () => {
+      const src = $('artifactInput').value;
+      const m = src.match(/<svg[\s\S]*?<\/svg>/i);
+      if (!m) return showToast('No <svg> found in code');
+      const blob = new Blob([m[0]], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = (img.width || 512) * 2;
+        c.height = (img.height || 512) * 2;
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob((b) => downloadBlob(b, `graphic-${Date.now()}.png`), 'image/png');
+        URL.revokeObjectURL(url);
+        showToast('PNG downloaded');
+      };
+      img.src = url;
+    };
+
+    runBtn.after(svgBtn);
+    runBtn.after(recBtn);
+  }
+});
