@@ -104,3 +104,21 @@ textarea { resize: vertical; line-height: 1.5; }
   background: #000000 !important;
   color-scheme: dark;
 }
+
+.tabs { grid-template-columns: repeat(5, 1fr); }
+.tab-btn { font-size: 11px; padding: 6px 2px; }
+.mini-select { background: #000; color: #fff; border: 0.5px solid #262626; border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+.crop-stage { position: relative; margin: 8px auto; width: fit-content; max-width: 100%; border: 0.5px solid #262626; overflow: hidden; background: #000; }
+#pdfCropCanvas { display: block; max-width: 100%; max-height: 260px; height: auto; }
+.crop-guide { position: absolute; inset: 0; border: 2px dashed #ef4444; background: rgba(239, 68, 68, 0.08); pointer-events: none; }
+.crop-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+.crop-sliders label { font-size: 11.5px; color: #d1d5db; display: flex; flex-direction: column; gap: 2px; }
+.pdf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 7px; max-height: 300px; overflow-y: auto; padding: 2px; }
+.pdf-page-card {
+  position: relative; background: #0a0a0a; border: 0.5px solid #262626; border-radius: 8px;
+  padding: 4px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+}
+.pdf-page-card.deleted { opacity: 0.28; border-color: #7f1d1d; }
+.pdf-page-card canvas { width: 100%; height: auto; border-radius: 4px; background: #111; }
+.pdf-page-foot { width: 100%; display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
+.pdf-del-btn { background: #260a0a; color: #fca5a5; border: 0.5px solid #7f1d1d; border-radius: 5px; padding: 1px 6px; font-size: 11px; cursor: pointer; }

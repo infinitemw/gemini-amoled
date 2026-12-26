@@ -702,3 +702,240 @@ document.addEventListener('DOMContentLoaded', () => {
     runBtn.after(recBtn);
   }
 });
+
+(function initPdfStudio() {
+  let pdfSrcBytes = null;
+  let pdfJsDoc = null;
+  let pdfFileName = 'document.pdf';
+  let totalPages = 0;
+  let deletedPages = new Set();
+
+  function getKeptPages() {
+    const arr = [];
+    for (let p = 1; p <= totalPages; p++) if (!deletedPages.has(p)) arr.push(p);
+    return arr;
+  }
+
+  function updateKeptBadge() {
+    const kept = getKeptPages();
+    $('pdfKeptCount').textContent = `${kept.length} / ${totalPages} kept`;
+  }
+
+  function updateCropGuide() {
+    const t = +$('cropTop').value, b = +$('cropBottom').value, l = +$('cropLeft').value, r = +$('cropRight').value;
+    $('lblCropTop').textContent = t;
+    $('lblCropBottom').textContent = b;
+    $('lblCropLeft').textContent = l;
+    $('lblCropRight').textContent = r;
+    const g = $('pdfCropGuide');
+    g.style.top = t + '%';
+    g.style.bottom = b + '%';
+    g.style.left = l + '%';
+    g.style.right = r + '%';
+  }
+
+  async function renderCropPreview() {
+    if (!pdfJsDoc) return;
+    const pNum = Number($('cropPreviewPageSelect').value || 1);
+    const page = await pdfJsDoc.getPage(pNum);
+    const vp = page.getViewport({ scale: 0.8 });
+    const c = $('pdfCropCanvas');
+    c.width = vp.width;
+    c.height = vp.height;
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    updateCropGuide();
+  }
+
+  async function renderThumbnails() {
+    const grid = $('pdfPagesGrid');
+    grid.innerHTML = '';
+    const sel = $('cropPreviewPageSelect');
+    sel.innerHTML = '';
+    for (let p = 1; p <= totalPages; p++) {
+      const opt = document.createElement('option');
+      opt.value = p; opt.textContent = `Page ${p}`;
+      sel.appendChild(opt);
+
+      const card = document.createElement('div');
+      card.className = 'pdf-page-card' + (deletedPages.has(p) ? ' deleted' : '');
+      const canvas = document.createElement('canvas');
+      const foot = document.createElement('div');
+      foot.className = 'pdf-page-foot';
+      foot.innerHTML = `<span>P.${p}</span><button class="pdf-del-btn" type="button">🗑</button>`;
+      foot.querySelector('button').onclick = () => {
+        if (deletedPages.has(p)) deletedPages.delete(p);
+        else deletedPages.add(p);
+        card.classList.toggle('deleted', deletedPages.has(p));
+        updateKeptBadge();
+      };
+      card.append(canvas, foot);
+      grid.appendChild(card);
+
+      pdfJsDoc.getPage(p).then((page) => {
+        const vp = page.getViewport({ scale: 0.25 });
+        canvas.width = vp.width; canvas.height = vp.height;
+        page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
+      });
+    }
+    updateKeptBadge();
+    renderCropPreview();
+  }
+
+  function applyCropToPage(page, tPct, bPct, lPct, rPct) {
+    if (!tPct && !bPct && !lPct && !rPct) return;
+    const box = page.getCropBox() || page.getMediaBox();
+    const rot = (((page.getRotation()?.angle || 0) % 360) + 360) % 360;
+    let uT = tPct, uB = bPct, uL = lPct, uR = rPct;
+    if (rot === 90) { uL = tPct; uR = bPct; uB = lPct; uT = rPct; }
+    else if (rot === 180) { uT = bPct; uB = tPct; uL = rPct; uR = lPct; }
+    else if (rot === 270) { uR = tPct; uL = bPct; uT = lPct; uB = rPct; }
+    const nx = box.x + (uL / 100) * box.width;
+    const ny = box.y + (uB / 100) * box.height;
+    const nw = Math.max(20, box.width * (1 - (uL + uR) / 100));
+    const nh = Math.max(20, box.height * (1 - (uT + uB) / 100));
+    page.setCropBox(nx, ny, nw, nh);
+    page.setMediaBox(nx, ny, nw, nh);
+  }
+
+  function pagesToRangeStr(arr) {
+    if (!arr.length) return '';
+    const parts = [];
+    let s = arr[0], e = arr[0];
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i] === e + 1) e = arr[i];
+      else { parts.push(s === e ? `${s}` : `${s}-${e}`); s = e = arr[i]; }
+    }
+    parts.push(s === e ? `${s}` : `${s}-${e}`);
+    return parts.join('-').includes(',') ? parts.join('+') : parts.join(',');
+  }
+
+  function fillSplitIntoN(n) {
+    const kept = getKeptPages();
+    if (!kept.length) return showToast('No kept pages selected');
+    const groups = [];
+    const base = Math.floor(kept.length / n), rem = kept.length % n;
+    let idx = 0;
+    for (let i = 0; i < n; i++) {
+      const size = base + (i < rem ? 1 : 0);
+      if (size > 0) {
+        const chunk = kept.slice(idx, idx + size);
+        idx += size;
+        const runs = [];
+        let s = chunk[0], e = chunk[0];
+        for (let j = 1; j < chunk.length; j++) {
+          if (chunk[j] === e + 1) e = chunk[j];
+          else { runs.push(s === e ? `${s}` : `${s}-${e}`); s = e = chunk[j]; }
+        }
+        runs.push(s === e ? `${s}` : `${s}-${e}`);
+        groups.push(runs.join('+'));
+      }
+    }
+    $('pdfRangeInput').value = groups.join(', ');
+    buildSplitPdfs();
+  }
+
+  function parseGroups(str) {
+    return str.split(',').map((g) => {
+      const pages = [];
+      g.split('+').forEach((tok) => {
+        const m = tok.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+        if (!m) return;
+        const a = +m[1], b = m[2] ? +m[2] : a;
+        for (let p = Math.min(a, b); p <= Math.max(a, b); p++) {
+          if (p >= 1 && p <= totalPages) pages.push(p);
+        }
+      });
+      return pages;
+    }).filter((g) => g.length > 0);
+  }
+
+  async function buildSplitPdfs() {
+    if (!pdfSrcBytes || !window.PDFLib) return showToast('Load a PDF first');
+    const rangeStr = $('pdfRangeInput').value.trim();
+    if (!rangeStr) return showToast('Enter ranges or tap Split 3 Parts');
+    const groups = parseGroups(rangeStr);
+    if (!groups.length) return showToast('Invalid page ranges');
+
+    const t = +$('cropTop').value, b = +$('cropBottom').value, l = +$('cropLeft').value, r = +$('cropRight').value;
+    if (t + b >= 95 || l + r >= 95) return showToast('Crop values too large');
+
+    const outBox = $('pdfOutputList');
+    outBox.innerHTML = '<span class="muted">Building PDFs...</span>';
+    const srcDoc = await window.PDFLib.PDFDocument.load(pdfSrcBytes);
+    const builtFiles = [];
+    const baseName = pdfFileName.replace(/\.pdf$/i, '');
+
+    for (let i = 0; i < groups.length; i++) {
+      const newDoc = await window.PDFLib.PDFDocument.create();
+      const copied = await newDoc.copyPages(srcDoc, groups[i].map((p) => p - 1));
+      copied.forEach((pg) => {
+        applyCropToPage(pg, t, b, l, r);
+        newDoc.addPage(pg);
+      });
+      const bytes = await newDoc.save();
+      const name = `${baseName}-part${i + 1}.pdf`;
+      builtFiles.push({ name, bytes });
+    }
+
+    outBox.innerHTML = '';
+    builtFiles.forEach((f, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn green sm';
+      btn.textContent = `⬇ Part ${idx + 1} (${groups[idx].length}p)`;
+      btn.onclick = () => downloadBlob(new Blob([f.bytes], { type: 'application/pdf' }), f.name);
+      outBox.appendChild(btn);
+    });
+
+    if (builtFiles.length > 1 && window.JSZip) {
+      const zipBtn = document.createElement('button');
+      zipBtn.className = 'btn primary sm';
+      zipBtn.textContent = '📦 Download All (.zip)';
+      zipBtn.onclick = async () => {
+        const zip = new window.JSZip();
+        builtFiles.forEach((f) => zip.file(f.name, f.bytes));
+        downloadBlob(await zip.generateAsync({ type: 'blob' }), `${baseName}-parts.zip`);
+      };
+      outBox.appendChild(zipBtn);
+    }
+    showToast(`Ready: ${builtFiles.length} PDF file(s)`);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    $('pickPdfEditBtn').onclick = () => $('pdfEditInput').click();
+    $('pdfEditInput').onchange = async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (!window.pdfjsLib || !window.PDFLib) return showToast('PDF libraries still loading');
+      pdfFileName = file.name;
+      pdfSrcBytes = new Uint8Array(await file.arrayBuffer());
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      pdfJsDoc = await window.pdfjsLib.getDocument({ data: pdfSrcBytes.slice() }).promise;
+      totalPages = pdfJsDoc.numPages;
+      deletedPages.clear();
+      $('pdfEditInfo').textContent = `${file.name} (${totalPages} pages)`;
+      $('pdfWorkspace').classList.remove('hidden');
+      $('pdfOutputList').innerHTML = '';
+      $('pdfRangeInput').value = `1-${totalPages}`;
+      await renderThumbnails();
+    };
+
+    $('pdfRestoreAllBtn').onclick = () => {
+      deletedPages.clear();
+      document.querySelectorAll('.pdf-page-card').forEach((c) => c.classList.remove('deleted'));
+      updateKeptBadge();
+    };
+    ['cropTop', 'cropBottom', 'cropLeft', 'cropRight'].forEach((id) => {
+      $(id).oninput = updateCropGuide;
+    });
+    $('cropPreviewPageSelect').onchange = renderCropPreview;
+    $('resetCropBtn').onclick = () => {
+      ['cropTop', 'cropBottom', 'cropLeft', 'cropRight'].forEach((id) => { $(id).value = 0; });
+      updateCropGuide();
+    };
+    $('split3Btn').onclick = () => fillSplitIntoN(3);
+    $('split2Btn').onclick = () => fillSplitIntoN(2);
+    $('export1PdfBtn').onclick = () => fillSplitIntoN(1);
+    $('buildSplitPdfsBtn').onclick = buildSplitPdfs;
+  });
+})();

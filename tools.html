@@ -21,6 +21,7 @@
   <script defer src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer src="./tools.js"></script>
 </head>
@@ -34,6 +35,7 @@
       <nav class="tabs">
         <button class="tab-btn active" data-tab="inspect">🔍 Inspect</button>
         <button class="tab-btn" data-tab="build">⚡ Build</button>
+        <button class="tab-btn" data-tab="pdf">✂️ PDF</button>
         <button class="tab-btn" data-tab="artifact">▶ Artifact</button>
         <button class="tab-btn" data-tab="utils">🧰 Utils</button>
       </nav>
@@ -62,7 +64,6 @@
             <input id="includeLogicToggle" type="checkbox" checked />
           </label>
         </div>
-
         <div class="card fill">
           <div class="card-head">
             <span id="inspectStats" class="muted">No file scanned yet</span>
@@ -83,7 +84,6 @@
           </div>
           <textarea id="buildInput" rows="7" dir="auto" placeholder="Paste code, ExcelJS script, === FILE: path === project, Markdown tables, Word/PPT content..."></textarea>
         </div>
-
         <div class="card">
           <div class="card-title">📦 Project ZIP Builder (for Termux unzip)</div>
           <div class="row">
@@ -95,7 +95,6 @@
             <div class="cmd-box"><code id="termuxCmdBox"></code><button id="copyTermuxCmdBtn" class="btn sm">Copy</button></div>
           </div>
         </div>
-
         <div class="card">
           <div class="card-title">📊 Excel Engine (ExcelJS + SheetJS)</div>
           <div class="row wrap">
@@ -113,7 +112,6 @@
             <button id="copyExcelErrBtn" class="btn sm danger">📋 Copy Error for AI Studio</button>
           </div>
         </div>
-
         <div class="card">
           <div class="card-title">📄 Documents & Presentations</div>
           <div class="row wrap">
@@ -121,6 +119,60 @@
             <button id="buildPptxBtn" class="btn">📽 PowerPoint (.pptx)</button>
             <button id="buildPdfBtn" class="btn">🖨 Print / PDF</button>
             <button id="buildMdBtn" class="btn">📄 Save .md</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-pdf" class="tab-panel">
+        <div class="card">
+          <input id="pdfEditInput" type="file" hidden accept=".pdf,application/pdf" />
+          <div class="row wrap">
+            <button id="pickPdfEditBtn" class="btn primary">📂 Pick PDF (Scan / Book)</button>
+            <button id="pdfRestoreAllBtn" class="btn sm">Restore All Pages</button>
+            <span id="pdfEditInfo" class="muted">No PDF loaded</span>
+          </div>
+        </div>
+
+        <div id="pdfWorkspace" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <details class="card" id="pdfCropDetails">
+            <summary class="card-title" style="cursor:pointer;">✂️ Crop All Pages Together (Tap to open/preview)</summary>
+            <div class="row wrap" style="margin-top:6px;">
+              <span class="muted">Preview page:</span>
+              <select id="cropPreviewPageSelect" class="mini-select"></select>
+              <button id="resetCropBtn" class="btn sm">Reset Crop</button>
+            </div>
+            <div class="crop-stage">
+              <canvas id="pdfCropCanvas"></canvas>
+              <div id="pdfCropGuide" class="crop-guide"></div>
+            </div>
+            <div class="crop-sliders">
+              <label>Top: <span id="lblCropTop">0</span>%<input id="cropTop" type="range" min="0" max="45" value="0" /></label>
+              <label>Bottom: <span id="lblCropBottom">0</span>%<input id="cropBottom" type="range" min="0" max="45" value="0" /></label>
+              <label>Left: <span id="lblCropLeft">0</span>%<input id="cropLeft" type="range" min="0" max="45" value="0" /></label>
+              <label>Right: <span id="lblCropRight">0</span>%<input id="cropRight" type="range" min="0" max="45" value="0" /></label>
+            </div>
+          </details>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Pages (Tap 🗑 to delete unwanted pages)</span>
+              <span id="pdfKeptCount" class="pill">0 kept</span>
+            </div>
+            <div id="pdfPagesGrid" class="pdf-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">📤 Split & Export PDFs</div>
+            <div class="row wrap">
+              <button id="split3Btn" class="btn primary sm">Split Kept → 3 Parts</button>
+              <button id="split2Btn" class="btn sm">Split Kept → 2 Parts</button>
+              <button id="export1PdfBtn" class="btn sm">Keep All → 1 PDF</button>
+            </div>
+            <div class="row">
+              <input id="pdfRangeInput" type="text" dir="ltr" placeholder="Ranges e.g. 2-5, 6-10, 11-15" />
+              <button id="buildSplitPdfsBtn" class="btn green">⚡ Build</button>
+            </div>
+            <div id="pdfOutputList" class="row wrap"></div>
           </div>
         </div>
       </section>
