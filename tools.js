@@ -939,3 +939,204 @@ document.addEventListener('DOMContentLoaded', () => {
     $('buildSplitPdfsBtn').onclick = buildSplitPdfs;
   });
 })();
+
+(function installApkAnalyzer() {
+  const utf8Dec = new TextDecoder('utf-8', { fatal: false });
+  const utf16Dec = new TextDecoder('utf-16le', { fatal: false });
+
+  function readResStringPool(dv, poolOff) {
+    const out = [];
+    try {
+      if (dv.getUint16(poolOff, true) !== 0x0001) return out;
+      const hdr = dv.getUint16(poolOff + 2, true);
+      const count = Math.min(dv.getUint32(poolOff + 8, true), 20000);
+      const flags = dv.getUint32(poolOff + 16, true);
+      const strStart = dv.getUint32(poolOff + 20, true);
+      const isUtf8 = (flags & 0x100) !== 0;
+      for (let i = 0; i < count; i++) {
+        let p = poolOff + strStart + dv.getUint32(poolOff + hdr + i * 4, true);
+        if (p < 0 || p >= dv.byteLength - 2) { out.push(''); continue; }
+        if (isUtf8) {
+          if (dv.getUint8(p++) & 0x80) p++;
+          let len = dv.getUint8(p++);
+          if (len & 0x80) len = ((len & 0x7f) << 8) | dv.getUint8(p++);
+          len = Math.min(len, dv.byteLength - p);
+          out.push(len > 0 ? utf8Dec.decode(new Uint8Array(dv.buffer, dv.byteOffset + p, len)) : '');
+        } else {
+          let len = dv.getUint16(p, true); p += 2;
+          if (len & 0x8000) { len = ((len & 0x7fff) << 16) | dv.getUint16(p, true); p += 2; }
+          const bytes = Math.min(len * 2, dv.byteLength - p);
+          out.push(bytes > 0 ? utf16Dec.decode(new Uint8Array(dv.buffer, dv.byteOffset + p, bytes)) : '');
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  function decodeAXML(u8) {
+    try {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      if (u8.length < 16 || dv.getUint16(0, true) !== 0x0003) return '';
+      let pos = dv.getUint16(2, true), strings = [], xml = '', depth = 0;
+      while (pos + 8 <= u8.length) {
+        const type = dv.getUint16(pos, true);
+        const hdr = dv.getUint16(pos + 2, true);
+        const size = dv.getUint32(pos + 4, true);
+        if (size < 8 || pos + size > u8.length) break;
+        if (type === 0x0001) {
+          strings = readResStringPool(dv, pos);
+        } else if (type === 0x0102 && pos + 36 <= u8.length) {
+          const nameIdx = dv.getInt32(pos + 20, true);
+          const attrStart = dv.getUint16(pos + 24, true);
+          const attrSize = dv.getUint16(pos + 26, true);
+          const attrCount = dv.getUint16(pos + 28, true);
+          const tag = strings[nameIdx] || 'tag';
+          let attrs = '', ap = pos + 16 + attrStart;
+          for (let a = 0; a < attrCount && ap + attrSize <= pos + size; a++) {
+            const an = strings[dv.getInt32(ap + 4, true)] || 'attr';
+            const rv = dv.getInt32(ap + 8, true);
+            const dt = dv.getUint8(ap + 15);
+            const data = dv.getInt32(ap + 16, true);
+            let val = '';
+            if (rv >= 0 && strings[rv] !== undefined) val = strings[rv];
+            else if (dt === 3 && strings[data] !== undefined) val = strings[data];
+            else if (dt === 0x12) val = data !== 0 ? 'true' : 'false';
+            else if (dt === 1) val = `@0x${(data >>> 0).toString(16)}`;
+            else val = String(data);
+            attrs += ` ${an}="${val}"`;
+            ap += attrSize;
+          }
+          xml += `${'  '.repeat(depth)}<${tag}${attrs}>\n`;
+          depth++;
+        } else if (type === 0x0103 && pos + 24 <= u8.length) {
+          depth = Math.max(0, depth - 1);
+          const tag = strings[dv.getInt32(pos + 20, true)] || 'tag';
+          xml += `${'  '.repeat(depth)}</${tag}>\n`;
+        }
+        pos += size;
+      }
+      return xml.trim();
+    } catch { return ''; }
+  }
+
+  function decodeArscStrings(u8) {
+    try {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      if (u8.length < 24 || dv.getUint16(0, true) !== 0x0002) return [];
+      const hdr = dv.getUint16(2, true);
+      const pool = readResStringPool(dv, hdr);
+      return pool.filter((s) => s && s.length >= 3 && s.length <= 180 && !s.startsWith('res/') && !/\x00/.test(s));
+    } catch { return []; }
+  }
+
+  function parseDex(u8, pkgName) {
+    const res = { appClasses: [], libs: new Set(), urls: [], interesting: [] };
+    try {
+      if (u8.length < 112 || u8[0] !== 0x64 || u8[1] !== 0x65 || u8[2] !== 0x78) return res;
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const strSize = dv.getUint32(56, true), strOff = dv.getUint32(60, true);
+      const typeOff = dv.getUint32(68, true);
+      const clsSize = dv.getUint32(96, true), clsOff = dv.getUint32(100, true);
+
+      const getStr = (idx) => {
+        if (idx < 0 || idx >= strSize) return '';
+        let p = dv.getUint32(strOff + idx * 4, true);
+        if (p >= u8.length) return '';
+        while (p < u8.length && (u8[p++] & 0x80)) {}
+        let end = p;
+        while (end < u8.length && end - p < 600 && u8[end] !== 0) end++;
+        return utf8Dec.decode(u8.subarray(p, end));
+      };
+
+      const libPrefixes = /^(android\.|androidx\.|kotlin\.|kotlinx\.|java\.|javax\.|dalvik\.|sun\.|com\.google\.|com\.android\.|okhttp3\.|okio\.|retrofit2\.|org\.json\.|org\.apache\.|org\.intellij\.|org\.jetbrains\.)/;
+      const pkgPrefix = pkgName ? pkgName.split('.').slice(0, 2).join('.') + '.' : '';
+
+      for (let i = 0; i < Math.min(clsSize, 8000); i++) {
+        const typeIdx = dv.getUint32(clsOff + i * 32, true);
+        const desc = getStr(dv.getUint32(typeOff + typeIdx * 4, true));
+        if (!desc.startsWith('L')) continue;
+        const name = desc.slice(1, -1).replace(/\//g, '.');
+        if (libPrefixes.test(name)) {
+          res.libs.add(name.split('.').slice(0, 2).join('.'));
+        } else if (!pkgPrefix || name.startsWith(pkgPrefix) || !name.includes('$')) {
+          if (res.appClasses.length < 350) res.appClasses.push(name);
+        }
+      }
+
+      const urlSet = new Set(), strSet = new Set();
+      for (let i = 0; i < Math.min(strSize, 50000); i++) {
+        const s = getStr(i);
+        if (!s || s.length < 5 || s.length > 220) continue;
+        if (/^(https?|wss?|vless|vmess|trojan):\/\/[^\s]+/i.test(s)) {
+          if (urlSet.size < 120) urlSet.add(s);
+        } else if (!s.startsWith('L') && !s.includes(' ') && /^[a-zA-Z0-9._:/?=&-]{6,90}$/.test(s) && (s.includes('/') || s.includes('api') || s.includes('token') || s.includes('key'))) {
+          if (strSet.size < 80 && !libPrefixes.test(s)) strSet.add(s);
+        }
+      }
+      res.urls = [...urlSet];
+      res.interesting = [...strSet];
+    } catch {}
+    return res;
+  }
+
+  const _origInspectArchive = inspectArchive;
+  inspectArchive = async function (buf, fileName, pathFilter) {
+    const isApk = /\.apk$/i.test(fileName);
+    if (!isApk || !window.JSZip) return _origInspectArchive(buf, fileName, pathFilter);
+
+    const zip = await window.JSZip.loadAsync(buf);
+    const entries = Object.values(zip.files).filter((f) => !f.dir);
+    let out = `[APK DEEP ANALYSIS: ${fileName} | Total entries: ${entries.length}]\n\n`;
+
+    // 1. Framework & native libs detection
+    const names = entries.map((e) => e.name);
+    const archs = [...new Set(names.filter((n) => n.startsWith('lib/')).map((n) => n.split('/')[1]))];
+    const frameworks = [];
+    if (names.some((n) => n.includes('libflutter.so'))) frameworks.push('Flutter');
+    if (names.some((n) => n.includes('libreactnativejni.so') || n.includes('index.android.bundle'))) frameworks.push('React Native');
+    if (names.some((n) => n.startsWith('assets/public/') || n.startsWith('assets/www/'))) frameworks.push('Capacitor/Cordova WebView');
+    if (names.some((n) => n.startsWith('classes') && n.endsWith('.dex'))) frameworks.push('Android DEX (Java/Kotlin)');
+    out += `Frameworks: ${frameworks.join(', ') || 'Unknown'} | Native ABIs: ${archs.join(', ') || 'None'}\n`;
+    const soFiles = names.filter((n) => n.endsWith('.so')).slice(0, 40);
+    if (soFiles.length) out += `Native .so libs: ${soFiles.join(', ')}\n`;
+
+    // 2. Decode Binary AndroidManifest.xml
+    let pkgName = '';
+    const mf = zip.file('AndroidManifest.xml');
+    if (mf) {
+      const mfBytes = await mf.async('uint8array');
+      const xml = mfBytes.slice(0, 200).includes(0) ? decodeAXML(mfBytes) : utf8Dec.decode(mfBytes);
+      if (xml) {
+        const pm = xml.match(/package="([^"]+)"/);
+        if (pm) pkgName = pm[1];
+        out += `\n=== DECODED AndroidManifest.xml ===\n${xml.slice(0, 35000)}\n=== END MANIFEST ===\n`;
+      }
+    }
+
+    // 3. Parse classes*.dex
+    const dexEntries = entries.filter((e) => /^classes\d*\.dex$/i.test(e.name)).slice(0, 4);
+    for (const de of dexEntries) {
+      const dBytes = await de.async('uint8array');
+      const info = parseDex(dBytes, pkgName);
+      out += `\n=== ${de.name} (${(dBytes.length / 1024).toFixed(0)} KB) ===\n`;
+      if (info.libs.size) out += `SDKs/Libs: ${[...info.libs].join(', ')}\n`;
+      if (info.appClasses.length) out += `App Classes (${info.appClasses.length}):\n${info.appClasses.join('\n')}\n`;
+      if (info.urls.length) out += `URLs/Endpoints found:\n${info.urls.join('\n')}\n`;
+      if (info.interesting.length) out += `Key Paths/Tokens:\n${info.interesting.join(', ')}\n`;
+    }
+
+    // 4. Parse resources.arsc readable strings
+    const arsc = zip.file('resources.arsc');
+    if (arsc) {
+      const aBytes = await arsc.async('uint8array');
+      const strs = decodeArscStrings(aBytes);
+      if (strs.length) out += `\n=== APP STRINGS (from resources.arsc) ===\n${strs.slice(0, 250).join(' | ')}\n`;
+    }
+
+    // 5. Readable assets / META-INF / filtered files
+    out += `\n=== READABLE ASSETS & FILES ===\n`;
+    const baseText = await _origInspectArchive(buf, fileName, pathFilter || 'assets/');
+    out += baseText.slice(0, 45000);
+    return out.slice(0, 145000);
+  };
+})();
