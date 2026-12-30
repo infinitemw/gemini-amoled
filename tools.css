@@ -122,3 +122,14 @@ textarea { resize: vertical; line-height: 1.5; }
 .pdf-page-card canvas { width: 100%; height: auto; border-radius: 4px; background: #111; }
 .pdf-page-foot { width: 100%; display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
 .pdf-del-btn { background: #260a0a; color: #fca5a5; border: 0.5px solid #7f1d1d; border-radius: 5px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+
+@media print {
+  @page { size: A4; margin: 5mm; }
+  .print-only { padding: 0 !important; }
+  .xl-sheet-title { font-size: 13px; font-weight: 700; margin: 10px 0 4px; color: #000; border-bottom: 1px solid #999; padding-bottom: 2px; }
+  .xl-sheet { width: 100% !important; border-collapse: collapse; table-layout: fixed; margin-bottom: 12px; }
+  .xl-sheet td { padding: 2px 3px; vertical-align: middle; overflow-wrap: break-word; font-size: 9.5px; line-height: 1.35; }
+  .xl-break { break-after: page; page-break-after: always; }
+  .xl-img-wrap { margin: 6px 0; text-align: center; }
+  .xl-img-wrap img { max-width: 100%; max-height: 240mm; height: auto; }
+}
