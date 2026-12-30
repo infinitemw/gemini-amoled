@@ -1140,3 +1140,83 @@ document.addEventListener('DOMContentLoaded', () => {
     return out.slice(0, 145000);
   };
 })();
+
+inspectXlsx = async function (buf, fileName) {
+  let out = `[FILE TYPE: Excel .xlsx | Name: ${fileName}]\n`;
+  if (!window.ExcelJS) {
+    const wb2 = window.XLSX.read(buf, { type: 'array' });
+    wb2.SheetNames.forEach((n) => { out += `\n--- Sheet: ${n} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[n])}\n`; });
+    return out;
+  }
+  const wb = new window.ExcelJS.Workbook();
+  await wb.xlsx.load(buf.slice(0));
+  out += `TotalSheets: ${wb.worksheets.length}\n`;
+
+  for (let idx = 0; idx < wb.worksheets.length; idx++) {
+    const ws = wb.worksheets[idx];
+    const v0 = ws.views?.[0] || {}, ps = ws.pageSetup || {}, mg = ps.margins || {};
+    out += `\n=== Sheet ${idx + 1}: "${ws.name}" (rows:${ws.rowCount}, cols:${ws.columnCount}, RTL:${!!v0.rightToLeft}, gridLines:${v0.showGridLines !== false}, freeze:${v0.xSplit || 0}x${v0.ySplit || 0}) ===\n`;
+    out += `PageSetup: paper=${ps.paperSize || 'auto'}, orient=${ps.orientation || 'auto'}, fitToPage=${!!ps.fitToPage}, fitW=${ps.fitToWidth ?? '-'}, fitH=${ps.fitToHeight ?? '-'}, scale=${ps.scale ?? '-'}, printArea=${ps.printArea || 'none'}, margins=${mg.left ?? '-'}/${mg.right ?? '-'}/${mg.top ?? '-'}/${mg.bottom ?? '-'}\n`;
+
+    const hiddenCols = [], widths = [];
+    for (let c = 1; c <= 60; c++) {
+      const col = ws.getColumn(c);
+      if (col.hidden) hiddenCols.push(col.letter);
+      if (c <= Math.max(ws.columnCount || 16, 26)) widths.push(`${col.letter}:${Math.round(col.width || 9)}${col.hidden ? '(H)' : ''}`);
+    }
+    if (hiddenCols.length) out += `HIDDEN_COLUMNS (1..60): ${hiddenCols.join(', ')}\n`;
+    out += `ColWidths: ${widths.join(', ')}\n`;
+
+    const hiddenRows = [];
+    for (let r = 1; r <= Math.min(ws.rowCount, 1500); r++) if (ws.getRow(r).hidden) hiddenRows.push(r);
+    if (hiddenRows.length) out += `HIDDEN_ROWS: ${hiddenRows.join(', ')}\n`;
+
+    try {
+      const imgs = typeof ws.getImages === 'function' ? ws.getImages() : [];
+      if (imgs.length) {
+        const imgLocs = imgs.map((im, ii) => {
+          const tl = im.range?.tl || {}, br = im.range?.br || {};
+          const c1 = numToCol(Math.floor(tl.nativeCol ?? tl.col ?? 0) + 1);
+          const r1 = Math.floor(tl.nativeRow ?? tl.row ?? 0) + 1;
+          const c2 = numToCol(Math.floor(br.nativeCol ?? br.col ?? 0) + 1);
+          const r2 = Math.floor(br.nativeRow ?? br.row ?? 0) + 1;
+          return `Img${ii + 1}:${c1}${r1}:${c2}${r2}`;
+        });
+        out += `EmbeddedImages: ${imgLocs.join(', ')}\n`;
+      }
+    } catch {}
+
+    const merges = ws.model?.merges || [];
+    if (merges.length) out += `Merges (${merges.length}): ${merges.join(', ')}\n`;
+
+    const fonts = new Set(), fmts = new Set();
+    const maxR = Math.min(ws.rowCount, 1500);
+    const maxC = Math.min(ws.columnCount || 26, 40);
+    for (let r = 1; r <= maxR; r++) {
+      const row = ws.getRow(r), cells = [];
+      for (let c = 1; c <= maxC; c++) {
+        const cell = row.getCell(c);
+        if (cell.master && cell.master.address !== cell.address) continue;
+        if (cell.font?.name) fonts.add(`${cell.font.name} ${cell.font.size || ''}pt${cell.font.bold ? ' B' : ''}`);
+        if (cell.numFmt && cell.numFmt !== 'General') fmts.add(cell.numFmt);
+        const v = cell.value;
+        if (v !== null && v !== undefined && v !== '') {
+          let s = '';
+          if (typeof v === 'object' && v.formula) s = `=${v.formula}(${v.result ?? ''})`;
+          else if (typeof v === 'object' && v.richText) s = v.richText.map((t) => t.text).join('');
+          else s = String(v);
+          const meta = [];
+          if (cell.fill?.fgColor?.argb && cell.fill.fgColor.argb !== 'FFFFFFFF') meta.push(`bg:${cell.fill.fgColor.argb}`);
+          if (cell.font?.bold) meta.push('B');
+          if (cell.alignment?.wrapText) meta.push('w');
+          if (cell.border?.top || cell.border?.left) meta.push('b');
+          cells.push(`${cell.address}:${s}${meta.length ? `[${meta.join(',')}]` : ''}`);
+        }
+      }
+      if (cells.length) out += `R${r}${row.height ? `(h:${Math.round(row.height)})` : ''}: ${cells.join(' | ')}\n`;
+    }
+    if (fonts.size) out += `FontsUsed: ${[...fonts].slice(0, 12).join(' | ')}\n`;
+    if (fmts.size) out += `NumberFormats: ${[...fmts].slice(0, 12).join(' | ')}\n`;
+  }
+  return out;
+};
