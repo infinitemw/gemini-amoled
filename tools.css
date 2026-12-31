@@ -92,15 +92,34 @@ textarea { resize: vertical; line-height: 1.5; }
 
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; border: 0.5px solid #334155; padding: 6px 14px; border-radius: 999px; font-size: 12px; z-index: 70; }
 .print-only { display: none; }
+
 @media print {
   @page { size: A4 portrait; margin: 4mm; }
+  html, body {
+    height: auto !important; min-height: 0 !important;
+    overflow: visible !important; background: #fff !important; color: #000 !important;
+  }
   .app-shell, .toast { display: none !important; }
-  body { background: #fff !important; color: #000 !important; }
-  .print-only { display: block !important; padding: 0; color: #000; font-size: 12.5px; }
+  .print-only {
+    display: block !important; position: static !important;
+    width: 100% !important; height: auto !important; overflow: visible !important;
+    padding: 0; color: #000 !important; font-size: 12.5px;
+  }
   .print-only pre { background: #f4f4f5 !important; color: #000 !important; padding: 8px; border-radius: 6px; overflow-x: auto; }
   .xl-sheet { width: 100% !important; border-collapse: collapse; table-layout: fixed; margin-bottom: 10px; }
   .xl-sheet td { vertical-align: middle; line-height: 1.35; }
   .xl-break { break-after: page; page-break-after: always; }
   .xl-img-wrap { margin: 4px 0; text-align: center; }
-  .xl-img-wrap img { max-width: 100%; max-height: 235mm; height: auto; }
+  .xl-img-wrap img { max-width: 100%; max-height: 235mm; height: auto; display: block; margin: 0 auto; }
+}
+
+@media print {
+  @page { size: A4 portrait; margin: 4mm; }
+  html, body { height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; color: #000 !important; }
+  .app-shell, .toast { display: none !important; }
+  .print-only { display: block !important; position: static !important; width: 100% !important; height: auto !important; overflow: visible !important; padding: 0; color: #000 !important; }
+  .xl-sheet { width: 100% !important; border-collapse: collapse; table-layout: fixed; margin-bottom: 10px; }
+  .xl-sheet td { vertical-align: middle; line-height: 1.35; }
+  .xl-img-wrap { margin: 4px 0; text-align: center; }
+  .xl-img-wrap img { max-width: 100%; max-height: 235mm; height: auto; display: block; margin: 0 auto; }
 }
