@@ -1424,3 +1424,194 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfPrint;
 });
+
+excelToPdfPrint = async function () {
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded');
+  let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
+  if (!loadedXlsx?.buffer && !code) return showToast('Load an .xlsx file or paste an ExcelJS script first');
+
+  $('excelErrorBox').classList.add('hidden');
+  try {
+    const wb = new window.ExcelJS.Workbook();
+    if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
+    if (code) {
+      code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`);
+      await fn(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
+    }
+
+    let hf = null;
+    if (window.HyperFormula) {
+      try {
+        const sheetsData = {};
+        wb.worksheets.forEach((ws) => {
+          const rows = [];
+          const maxR = Math.min(ws.rowCount || 1, 800), maxC = Math.min(ws.columnCount || 1, 50);
+          for (let r = 1; r <= maxR; r++) {
+            const row = [];
+            for (let c = 1; c <= maxC; c++) {
+              const v = ws.getRow(r).getCell(c).value;
+              if (v && typeof v === 'object' && v.formula) row.push('=' + v.formula);
+              else if (v && typeof v === 'object' && v.richText) row.push(v.richText.map((t) => t.text).join(''));
+              else row.push(v ?? null);
+            }
+            rows.push(row);
+          }
+          sheetsData[ws.name] = rows;
+        });
+        hf = window.HyperFormula.buildFromSheets(sheetsData, { licenseKey: 'gpl-v3' });
+      } catch {}
+    }
+
+    let landCount = 0, portCount = 0;
+    wb.worksheets.forEach((ws) => {
+      if (ws.pageSetup?.orientation === 'landscape') landCount++;
+      else portCount++;
+    });
+    const mainOrient = landCount >= portCount ? 'landscape' : 'portrait';
+    let pgStyle = $('xlDynamicPage');
+    if (!pgStyle) {
+      pgStyle = document.createElement('style');
+      pgStyle.id = 'xlDynamicPage';
+      document.head.appendChild(pgStyle);
+    }
+    pgStyle.textContent = `@media print { @page { size: A4 ${mainOrient}; margin: 5mm; } @page port { size: A4 portrait; margin: 5mm; } @page land { size: A4 landscape; margin: 5mm; } }`;
+
+    let html = '';
+    wb.worksheets.forEach((ws, sIdx) => {
+      const isRTL = !!ws.views?.[0]?.rightToLeft;
+      const orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : (ws.pageSetup?.orientation === 'portrait' ? 'portrait' : mainOrient);
+      let minR = 1, minC = 1, maxR = 1, maxC = 1;
+      const pa = (ws.pageSetup?.printArea || '').split(',')[0].trim();
+      const paMatch = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec(pa);
+      if (paMatch) {
+        minC = colToNum(paMatch[1]); minR = +paMatch[2];
+        maxC = colToNum(paMatch[3]); maxR = +paMatch[4];
+      } else {
+        minR = ws.rowCount || 1; minC = ws.columnCount || 1;
+        let foundAny = false;
+        for (let r = 1; r <= ws.rowCount; r++) {
+          const row = ws.getRow(r);
+          if (row.hidden) continue;
+          for (let c = 1; c <= Math.min(ws.columnCount || 26, 40); c++) {
+            if (ws.getColumn(c).hidden) continue;
+            const v = row.getCell(c).value;
+            if (v !== null && v !== undefined && v !== '') {
+              foundAny = true;
+              if (r < minR) minR = r;
+              if (c < minC) minC = c;
+              if (r > maxR) maxR = r;
+              if (c > maxC) maxC = c;
+            }
+          }
+        }
+        if (!foundAny) { minR = 1; minC = 1; }
+      }
+
+      const mergeMap = new Map(), skipSet = new Set();
+      (ws.model?.merges || []).forEach((m) => {
+        const mt = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+        if (!mt) return;
+        const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
+        if (r2 < minR || r1 > maxR || c2 < minC || c1 > maxC) return;
+        const sr1 = Math.max(r1, minR), sc1 = Math.max(c1, minC);
+        const er2 = Math.min(r2, maxR), ec2 = Math.min(c2, maxC);
+        mergeMap.set(`${sr1}:${sc1}`, { rs: er2 - sr1 + 1, cs: ec2 - sc1 + 1 });
+        for (let rr = sr1; rr <= er2; rr++) for (let cc = sc1; cc <= ec2; cc++) {
+          if (rr !== sr1 || cc !== sc1) skipSet.add(`${rr}:${cc}`);
+        }
+      });
+
+      const imgByRow = new Map();
+      try {
+        (ws.getImages ? ws.getImages() : []).forEach((im) => {
+          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1;
+          const imgObj = wb.getImage(im.imageId);
+          if (!imgObj?.buffer) return;
+          const b64 = bufToBase64(imgObj.buffer);
+          const mime = imgObj.extension === 'png' ? 'image/png' : 'image/jpeg';
+          if (!imgByRow.has(r1)) imgByRow.set(r1, []);
+          imgByRow.get(r1).push(`data:${mime};base64,${b64}`);
+        });
+      } catch {}
+
+      const visibleCols = [];
+      let totalW = 0;
+      for (let c = minC; c <= maxC; c++) {
+        if (ws.getColumn(c).hidden) continue;
+        const w = ws.getColumn(c).width || 10;
+        visibleCols.push({ c, w });
+        totalW += w;
+      }
+
+      const targetPxW = orient === 'landscape' ? 1080 : 750;
+      const scale = Math.min(1.15, targetPxW / Math.max(200, totalW * 7.6));
+      const breakSet = new Set((ws.rowBreaks || []).map((b) => b.id));
+
+      html += `<div style="${sIdx > 0 ? 'break-before:page;page-break-before:always;' : ''}page:${orient === 'landscape' ? 'land' : 'port'};">`;
+      html += `<table class="xl-sheet" dir="${isRTL ? 'rtl' : 'ltr'}"><colgroup>`;
+      visibleCols.forEach((vc) => { html += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
+      html += `</colgroup><tbody>`;
+
+      for (let r = minR; r <= maxR; r++) {
+        const rowObj = ws.getRow(r);
+        if (rowObj.hidden) continue;
+        if (imgByRow.has(r)) {
+          imgByRow.get(r).forEach((src) => {
+            html += `<tr><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${src}"></td></tr>`;
+          });
+        }
+        const rhPt = rowObj.height;
+        const trStyle = rhPt ? `height:${(rhPt * 1.33 * scale).toFixed(1)}px;` : '';
+        html += `<tr style="${trStyle}"${breakSet.has(r) ? ' class="xl-break"' : ''}>`;
+        for (const vc of visibleCols) {
+          const c = vc.c;
+          if (skipSet.has(`${r}:${c}`)) continue;
+          const cell = rowObj.getCell(c);
+          const mg = mergeMap.get(`${r}:${c}`);
+          let val = '';
+          const rawV = cell.value;
+          if (rawV !== null && rawV !== undefined) {
+            if (typeof rawV === 'object' && rawV.formula) {
+              let calc = rawV.result;
+              if (hf) {
+                try {
+                  const sid = hf.getSheetId(ws.name);
+                  const hv = hf.getCellValue({ sheet: sid, col: c - 1, row: r - 1 });
+                  if (hv !== null && hv !== undefined && typeof hv !== 'object') calc = hv;
+                } catch {}
+              }
+              val = calc ?? '';
+            } else if (typeof rawV === 'object' && rawV.richText) {
+              val = rawV.richText.map((t) => t.text).join('');
+            } else val = rawV;
+          }
+          if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) {
+            val = val.toLocaleString('en-US');
+          }
+          const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '';
+          const fg = argbToCss(cell.font?.color?.argb, '#000000');
+          const fPt = cell.font?.size || 11;
+          const fPx = Math.max(8, fPt * 1.33 * scale).toFixed(1);
+          const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
+          const fw = cell.font?.bold ? '700' : '400';
+          const align = cell.alignment?.horizontal || (isRTL ? 'right' : 'left');
+          const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${fw};font-size:${fPx}px;text-align:${align};padding:1px 3px;`;
+          html += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${String(val).replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+        }
+        html += `</tr>`;
+      }
+      html += `</tbody></table></div>`;
+    });
+
+    $('printArea').innerHTML = html;
+    window.print();
+  } catch (err) {
+    lastExcelError = err.message;
+    $('excelErrorText').textContent = 'Excel Error: ' + err.message;
+    $('excelErrorBox').classList.remove('hidden');
+  }
+};
+
+if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfPrint;
