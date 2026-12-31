@@ -554,8 +554,8 @@ async function excelToPdfDirect() {
         host.innerHTML = '';
         host.appendChild(pageDiv);
 
-        const canvas = await window.html2canvas(pageDiv, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
-        const imgData = canvas.toDataURL('image/jpeg', 0.92);
+        const canvas = await window.html2canvas(pageDiv, { scale: 1.5, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const imgData = canvas.toDataURL('image/jpeg', 0.78);
         const pageWmm = orient === 'landscape' ? 297 : 210, pageHmm = orient === 'landscape' ? 210 : 297;
         const margin = 4, availW = pageWmm - margin * 2, availH = pageHmm - margin * 2;
         const ratio = Math.min(availW / canvas.width, availH / canvas.height);
@@ -667,7 +667,7 @@ async function buildMdToPdfDirect() {
     const sc = document.createElement('canvas'); sc.width = canvas.width; sc.height = sliceH;
     sc.getContext('2d').drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
     if (pg++ > 0) pdf.addPage();
-    pdf.addImage(sc.toDataURL('image/jpeg', 0.92), 'JPEG', 4, 4, 202, (sliceH / canvas.width) * 202);
+    pdf.addImage(sc.toDataURL('image/jpeg', 0.78), 'JPEG', 4, 4, 202, (sliceH / canvas.width) * 202);
     sc.width = 0; sc.height = 0; y += sliceH;
   }
   canvas.width = 0; canvas.height = 0;
@@ -1056,4 +1056,36 @@ document.addEventListener('DOMContentLoaded', () => {
   if ($('buildPdfBtn')) $('buildPdfBtn').onclick = buildMdToPdfDirect;
   let _abT;
   $('buildInput').oninput = () => { clearTimeout(_abT); _abT = setTimeout(analyzeBuildText, 250); };
+});
+
+extractCodeByLang = function (text, langs) {
+  const blocks = [];
+  const re = /```([\w-]*)\r?\n([\s\S]*?)```/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    blocks.push({ lang: (m[1] || '').toLowerCase(), code: m[2] });
+  }
+  for (const target of langs) {
+    const found = blocks.find((b) => b.lang === target);
+    if (found) {
+      if (target === 'exceljs' || !langs.includes('exceljs') || /workbook|ExcelJS|getWorksheet|getCell|getColumn|copyColumnsBlock/.test(found.code)) {
+        return found.code;
+      }
+    }
+  }
+  if (langs.includes('exceljs')) {
+    const xlJs = blocks.find((b) => (b.lang === 'js' || b.lang === 'javascript') && /workbook|ExcelJS|getWorksheet|getCell|getColumn|copyColumnsBlock/.test(b.code));
+    if (xlJs) return xlJs.code;
+    if (!blocks.length && /(workbook|ExcelJS|copyColumnsBlock|unhideCols|getWorksheet|getCell|getColumn)\b/.test(text) && !/\.innerHTML\s*=/.test(text)) {
+      return text;
+    }
+  }
+  return '';
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  let _abT;
+  if ($('buildInput')) $('buildInput').oninput = () => { clearTimeout(_abT); _abT = setTimeout(analyzeBuildText, 250); };
+  if ($('runExcelBtn')) $('runExcelBtn').onclick = runExcelScript;
+  if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfDirect;
 });
