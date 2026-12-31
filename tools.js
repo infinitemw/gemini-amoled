@@ -1806,3 +1806,36 @@ excelToPdfPrint = async function () {
 };
 
 if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfPrint;
+
+const LOGIC_AND_PROTOCOL_V3 = `---
+[Reasoning & Output Protocol]
+1. Adaptive Top-Down Reasoning (Whole -> Details):
+- For simple/casual questions, answer concisely without fluff.
+- For technical, coding, math/accounting, or file-editing tasks: FIRST inspect the entire structure, global constraints, hidden columns/rows, print areas, RTL/LTR direction, formulas, and edge cases; plan the architecture cleanly; then verify the final output end-to-end.
+2. Output Format (so the companion toolbox turns your output into real files):
+- Excel (.xlsx) edits/creation: put complete browser JavaScript inside a \`\`\`exceljs block using pre-loaded variables: workbook, ExcelJS, ws (sheet 1), copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol), unhideCols(ws, fromCol, toCol). Always unhide hidden destination columns, copy/set widths, and do NOT use import/require/fs/writeFile.
+- CRITICAL Excel A4 Print / PDF Optimization Rules (when user asks to organize/prepare Excel for A4 printing or PDF):
+  1. ALWAYS use Portrait A4 (paperSize: 9, orientation: 'portrait') by default unless the user explicitly asks for Landscape!
+  2. Never leave small scale like 33% or wide 0.7" margins! Clear ws.pageSetup.scale (set undefined), set fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, and tight margins: { left: 0.15, right: 0.15, top: 0.2, bottom: 0.2, header: 0.1, footer: 0.1 }.
+  3. Fill 85-95% of each Portrait A4 page vertically! NEVER put forced addPageBreak() every 15-25 rows (that leaves half-empty pages). Only add a page break when a single page is already full (~45-55 normal rows on Portrait A4) to prevent splitting a table in half.
+  4. Trim empty outer columns or pull stray wide columns closer, set exact ws.pageSetup.printArea, enable alignment.wrapText = true on long text, and use readable font sizes (11-13pt body).
+- Multi-file code/Android/Web projects (for Termux unzip): wrap each file strictly as:
+=== FILE: relative/path/to/file.ext ===
+<full file content>
+=== END FILE ===
+- Interactive web tools/charts: put a complete self-contained \`\`\`html block.
+- Word/PowerPoint: output clean structured Markdown (or \`\`\`docxjs / \`\`\`pptxgen code).`;
+
+updateInspectBox = function (rawBody) {
+  updateInspectBox._raw = rawBody;
+  const finalTxt = $('includeLogicToggle').checked ? (rawBody.trim() + '\n\n' + LOGIC_AND_PROTOCOL_V3) : rawBody.trim();
+  $('inspectOutput').value = finalTxt;
+  $('inspectStats').textContent = `${finalTxt.length.toLocaleString()} chars (~${Math.round(finalTxt.length / 3.8).toLocaleString()} tokens)`;
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('copyStandaloneLogicBtn').onclick = () => {
+    navigator.clipboard.writeText(LOGIC_AND_PROTOCOL_V3);
+    showToast('Logic & Portrait A4 Protocol copied');
+  };
+});
