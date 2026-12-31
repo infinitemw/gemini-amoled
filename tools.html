@@ -5,19 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>AI Studio · Ultimate Toolbox</title>
+  <title>AI Studio · Toolbox v20</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" />
   <link rel="stylesheet" href="./tools.css" />
-  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.2/jszip.min.js"></script>
   <script defer src="./tools.js"></script>
 </head>
 <body>
@@ -25,7 +18,7 @@
     <header class="topbar">
       <div class="brand-row">
         <span class="spark">✦</span>
-        <span class="title">AI Studio Ultimate Toolbox</span>
+        <span class="title">AI Studio Toolbox · v20</span>
       </div>
       <nav class="tabs">
         <button class="tab-btn active" data-tab="inspect">🔍 Inspect</button>
@@ -56,7 +49,7 @@
             <button id="quickPdfPptxBtn" class="btn green hidden">📽 PDF → PowerPoint</button>
           </div>
           <label class="switch-row">
-            <span>🧠 Include Top-Down Logic + Portrait A4 & Output Rules</span>
+            <span>🧠 Include Top-Down Logic + Portrait A4 Rules</span>
             <input id="includeLogicToggle" type="checkbox" checked />
           </label>
         </div>
@@ -78,7 +71,7 @@
               <button id="clearBuildBtn" class="btn sm">Clear</button>
             </div>
           </div>
-          <textarea id="buildInput" rows="7" dir="auto" placeholder="Paste code, ExcelJS, === FILE: path === project, Mermaid, Tables, Word/PPT content..."></textarea>
+          <textarea id="buildInput" rows="6" dir="auto" placeholder="Paste code, ExcelJS, === FILE: path === project, Mermaid, Tables, Word/PPT content..."></textarea>
         </div>
 
         <div class="card">
@@ -99,6 +92,7 @@
             <span id="baseXlsxStatus" class="pill">No base .xlsx loaded</span>
             <input id="baseXlsxInput" type="file" hidden accept=".xlsx" />
             <button id="pickBaseXlsxBtn" class="btn sm">Load Base .xlsx</button>
+            <label class="row muted" style="gap:4px;"><input id="bwPrintToggle" type="checkbox" /><span>B&W (سیاه‌وسفید)</span></label>
           </div>
           <div class="row wrap">
             <button id="runExcelBtn" class="btn green">⚡ Run ExcelJS → .xlsx</button>
@@ -198,7 +192,7 @@
           <textarea id="pyInput" rows="4" dir="ltr" placeholder="import sys&#10;print(sys.version)"></textarea>
           <div class="row wrap">
             <button id="runPyBtn" class="btn green sm">▶ Run Python</button>
-            <span id="pyStatus" class="muted">Not loaded yet (~15MB first run)</span>
+            <span id="pyStatus" class="muted">Not loaded yet</span>
           </div>
           <pre id="pyOutput" class="code-out hidden" dir="ltr"></pre>
           <div id="pyDownloads" class="row wrap"></div>
