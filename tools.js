@@ -1839,3 +1839,358 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('Logic & Portrait A4 Protocol copied');
   };
 });
+
+function resolveCellFormula(ws, cell) {
+  const v = cell.value;
+  if (!v || typeof v !== 'object') return null;
+  if (typeof v.formula === 'string' && v.formula) return { formula: v.formula, result: v.result };
+  if (typeof v.sharedFormula === 'string' && v.sharedFormula) {
+    let f = '';
+    try {
+      const master = ws.getCell(v.sharedFormula);
+      const mf = master?.value?.formula;
+      if (mf) {
+        const dr = cell.row - master.row, dc = cell.col - master.col;
+        f = mf.replace(/"[^"]*"|(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (m, cA, col, rA, row) => {
+          if (m.startsWith('"')) return m;
+          const nc = cA ? col : numToCol(Math.max(1, colToNum(col) + dc));
+          const nr = rA ? row : Math.max(1, +row + dr);
+          return `${cA}${nc}${rA}${nr}`;
+        });
+      }
+    } catch {}
+    return { formula: f || 'SHARED', result: v.result };
+  }
+  return null;
+}
+
+const LOGIC_AND_PROTOCOL_V4 = `---
+[Reasoning & Output Protocol]
+1. Adaptive Top-Down Reasoning (Whole -> Details):
+- For simple/casual questions, answer concisely without fluff.
+- For technical, coding, math/accounting, or file-editing tasks: FIRST inspect the entire structure, global constraints, hidden columns/rows, print areas, RTL/LTR direction, formulas, and edge cases; plan the architecture cleanly; then verify the final output end-to-end.
+2. Output Format:
+- Excel (.xlsx) edits/creation: put complete browser JavaScript inside a \`\`\`exceljs block using pre-loaded variables: workbook, ExcelJS, ws (sheet 1), copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol), unhideCols(ws, fromCol, toCol). No import/require/fs/writeFile.
+- CRITICAL Excel A4 Print / PDF Rules:
+  1. ALWAYS use Portrait A4 (paperSize: 9, orientation: 'portrait') unless asked for Landscape.
+  2. Clear ws.pageSetup.scale (undefined), set fitToPage: true, fitToWidth: 1, fitToHeight: 0 (set 1 ONLY for short single-page sheets <=45 rows), horizontalCentered: true, margins: { left: 0.15, right: 0.15, top: 0.2, bottom: 0.2, header: 0.08, footer: 0.1 }.
+  3. DO NOT insert manual addPageBreak() inside multi-section sheets unless separating an embedded image/standalone sheet — let pages flow naturally 90% full so no half-empty pages occur!
+  4. Keep columns wide enough so single Persian words (like نامساعد) and large numbers (200,000,000) NEVER wrap mid-word, and set exact ws.pageSetup.printArea.
+- Multi-file projects (for Termux unzip): wrap each file as === FILE: path === ... === END FILE ===.
+- Interactive web tools/charts: put a complete self-contained \`\`\`html block.`;
+
+updateInspectBox = function (rawBody) {
+  updateInspectBox._raw = rawBody;
+  const finalTxt = $('includeLogicToggle').checked ? (rawBody.trim() + '\n\n' + LOGIC_AND_PROTOCOL_V4) : rawBody.trim();
+  $('inspectOutput').value = finalTxt;
+  $('inspectStats').textContent = `${finalTxt.length.toLocaleString()} chars (~${Math.round(finalTxt.length / 3.8).toLocaleString()} tokens)`;
+};
+
+inspectXlsx = async function (buf, fileName) {
+  let out = `[FILE TYPE: Excel .xlsx | Name: ${fileName}]\n`;
+  if (!window.ExcelJS) {
+    const wb2 = window.XLSX.read(buf, { type: 'array' });
+    wb2.SheetNames.forEach((n) => { out += `\n--- Sheet: ${n} ---\n${window.XLSX.utils.sheet_to_csv(wb2.Sheets[n])}\n`; });
+    return out;
+  }
+  const wb = new window.ExcelJS.Workbook();
+  await wb.xlsx.load(buf.slice(0));
+  out += `TotalSheets: ${wb.worksheets.length}\n`;
+
+  for (let idx = 0; idx < wb.worksheets.length; idx++) {
+    const ws = wb.worksheets[idx];
+    const v0 = ws.views?.[0] || {}, ps = ws.pageSetup || {}, mg = ps.margins || {};
+    out += `\n=== Sheet ${idx + 1}: "${ws.name}" (rows:${ws.rowCount}, cols:${ws.columnCount}, RTL:${!!v0.rightToLeft}, gridLines:${v0.showGridLines !== false}, freeze:${v0.xSplit || 0}x${v0.ySplit || 0}) ===\n`;
+    out += `PageSetup: paper=${ps.paperSize || 'auto'}, orient=${ps.orientation || 'auto'}, fitToPage=${!!ps.fitToPage}, fitW=${ps.fitToWidth ?? '-'}, fitH=${ps.fitToHeight ?? '-'}, scale=${ps.scale ?? '-'}, printArea=${ps.printArea || 'none'}, margins=${mg.left ?? '-'}/${mg.right ?? '-'}/${mg.top ?? '-'}/${mg.bottom ?? '-'}\n`;
+
+    const hiddenCols = [], widths = [];
+    for (let c = 1; c <= 60; c++) {
+      const col = ws.getColumn(c);
+      if (col.hidden) hiddenCols.push(col.letter);
+      if (c <= Math.max(ws.columnCount || 16, 26)) widths.push(`${col.letter}:${Math.round(col.width || 9)}${col.hidden ? '(H)' : ''}`);
+    }
+    if (hiddenCols.length) out += `HIDDEN_COLUMNS (1..60): ${hiddenCols.join(', ')}\n`;
+    out += `ColWidths: ${widths.join(', ')}\n`;
+
+    const hiddenRows = [];
+    for (let r = 1; r <= Math.min(ws.rowCount, 1500); r++) if (ws.getRow(r).hidden) hiddenRows.push(r);
+    if (hiddenRows.length) out += `HIDDEN_ROWS: ${hiddenRows.join(', ')}\n`;
+
+    try {
+      const imgs = typeof ws.getImages === 'function' ? ws.getImages() : [];
+      if (imgs.length) {
+        const imgLocs = imgs.map((im, ii) => {
+          const tl = im.range?.tl || {}, br = im.range?.br || {};
+          const c1 = numToCol(Math.floor(tl.nativeCol ?? tl.col ?? 0) + 1);
+          const r1 = Math.floor(tl.nativeRow ?? tl.row ?? 0) + 1;
+          const c2 = numToCol(Math.floor(br.nativeCol ?? br.col ?? 0) + 1);
+          const r2 = Math.floor(br.nativeRow ?? br.row ?? 0) + 1;
+          return `Img${ii + 1}:${c1}${r1}:${c2}${r2}`;
+        });
+        out += `EmbeddedImages: ${imgLocs.join(', ')}\n`;
+      }
+    } catch {}
+
+    const merges = ws.model?.merges || [];
+    if (merges.length) out += `Merges (${merges.length}): ${merges.join(', ')}\n`;
+
+    const fonts = new Set(), fmts = new Set();
+    const maxR = Math.min(ws.rowCount, 1500), maxC = Math.min(ws.columnCount || 26, 40);
+    for (let r = 1; r <= maxR; r++) {
+      const row = ws.getRow(r), cells = [];
+      for (let c = 1; c <= maxC; c++) {
+        const cell = row.getCell(c);
+        if (cell.master && cell.master.address !== cell.address) continue;
+        if (cell.font?.name) fonts.add(`${cell.font.name} ${cell.font.size || ''}pt${cell.font.bold ? ' B' : ''}`);
+        if (cell.numFmt && cell.numFmt !== 'General') fmts.add(cell.numFmt);
+        const v = cell.value;
+        if (v !== null && v !== undefined && v !== '') {
+          let s = '';
+          const rf = resolveCellFormula(ws, cell);
+          if (rf) s = `=${rf.formula}(${rf.result ?? ''})`;
+          else if (typeof v === 'object' && Array.isArray(v.richText)) s = v.richText.map((t) => t.text || '').join('');
+          else if (typeof v === 'object') s = String(v.text ?? v.result ?? '');
+          else s = String(v);
+          const meta = [];
+          if (cell.fill?.fgColor?.argb && cell.fill.fgColor.argb !== 'FFFFFFFF') meta.push(`bg:${cell.fill.fgColor.argb}`);
+          if (cell.font?.bold) meta.push('B');
+          if (cell.alignment?.wrapText) meta.push('w');
+          if (cell.border?.top || cell.border?.left) meta.push('b');
+          cells.push(`${cell.address}:${s}${meta.length ? `[${meta.join(',')}]` : ''}`);
+        }
+      }
+      if (cells.length) out += `R${r}${row.height ? `(h:${Math.round(row.height)})` : ''}: ${cells.join(' | ')}\n`;
+    }
+    if (fonts.size) out += `FontsUsed: ${[...fonts].slice(0, 12).join(' | ')}\n`;
+    if (fmts.size) out += `NumberFormats: ${[...fmts].slice(0, 12).join(' | ')}\n`;
+  }
+  return out;
+};
+
+excelToPdfPrint = async function () {
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded');
+  let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
+  if (!loadedXlsx?.buffer && !code) return showToast('Load an .xlsx file or paste an ExcelJS script first');
+
+  $('excelErrorBox').classList.add('hidden');
+  try {
+    const wb = new window.ExcelJS.Workbook();
+    if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
+    if (code) {
+      code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      const fn = new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`);
+      await fn(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
+    }
+
+    let hf = null;
+    if (window.HyperFormula) {
+      try {
+        const sheetsData = {};
+        wb.worksheets.forEach((ws) => {
+          const rows = [];
+          const maxR = Math.min(ws.rowCount || 1, 800), maxC = Math.min(ws.columnCount || 1, 50);
+          for (let r = 1; r <= maxR; r++) {
+            const row = [];
+            for (let c = 1; c <= maxC; c++) {
+              const cell = ws.getRow(r).getCell(c);
+              const rf = resolveCellFormula(ws, cell);
+              if (rf && rf.formula && rf.formula !== 'SHARED') row.push('=' + rf.formula);
+              else if (cell.value && typeof cell.value === 'object' && Array.isArray(cell.value.richText)) row.push(cell.value.richText.map((t) => t.text || '').join(''));
+              else if (cell.value && typeof cell.value === 'object') row.push(cell.value.result ?? cell.value.text ?? null);
+              else row.push(cell.value ?? null);
+            }
+            rows.push(row);
+          }
+          sheetsData[ws.name] = rows;
+        });
+        hf = window.HyperFormula.buildFromSheets(sheetsData, { licenseKey: 'gpl-v3' });
+      } catch {}
+    }
+
+    let landCount = 0, portCount = 0;
+    wb.worksheets.forEach((ws) => {
+      if (ws.pageSetup?.orientation === 'landscape') landCount++;
+      else portCount++;
+    });
+    const mainOrient = landCount > portCount ? 'landscape' : 'portrait';
+    let pgStyle = $('xlDynamicPage');
+    if (!pgStyle) {
+      pgStyle = document.createElement('style');
+      pgStyle.id = 'xlDynamicPage';
+      document.head.appendChild(pgStyle);
+    }
+    pgStyle.textContent = `@media print { @page { size: A4 ${mainOrient}; margin: 4mm; } @page port { size: A4 portrait; margin: 4mm; } @page land { size: A4 landscape; margin: 4mm; } }`;
+
+    let html = '';
+    wb.worksheets.forEach((ws, sIdx) => {
+      const isRTL = !!ws.views?.[0]?.rightToLeft;
+      const orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : (ws.pageSetup?.orientation === 'portrait' ? 'portrait' : mainOrient);
+      let minR = 1, minC = 1, maxR = 1, maxC = 1;
+      const pa = (ws.pageSetup?.printArea || '').split(',')[0].trim();
+      const paMatch = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec(pa);
+      if (paMatch) {
+        minC = colToNum(paMatch[1]); minR = +paMatch[2];
+        maxC = colToNum(paMatch[3]); maxR = +paMatch[4];
+      } else {
+        minR = ws.rowCount || 1; minC = ws.columnCount || 1;
+        let foundAny = false;
+        for (let r = 1; r <= ws.rowCount; r++) {
+          const row = ws.getRow(r);
+          if (row.hidden) continue;
+          for (let c = 1; c <= Math.min(ws.columnCount || 26, 40); c++) {
+            if (ws.getColumn(c).hidden) continue;
+            const v = row.getCell(c).value;
+            if (v !== null && v !== undefined && v !== '') {
+              foundAny = true;
+              if (r < minR) minR = r;
+              if (c < minC) minC = c;
+              if (r > maxR) maxR = r;
+              if (c > maxC) maxC = c;
+            }
+          }
+        }
+        if (!foundAny) { minR = 1; minC = 1; }
+      }
+
+      const imgByRow = new Map();
+      try {
+        (ws.getImages ? ws.getImages() : []).forEach((im) => {
+          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1;
+          const imgObj = wb.getImage(im.imageId);
+          if (!imgObj?.buffer) return;
+          const b64 = bufToBase64(imgObj.buffer);
+          const mime = imgObj.extension === 'png' ? 'image/png' : 'image/jpeg';
+          if (!imgByRow.has(r1)) imgByRow.set(r1, []);
+          imgByRow.get(r1).push(`data:${mime};base64,${b64}`);
+          if (r1 > maxR) maxR = r1;
+        });
+      } catch {}
+
+      while (maxR > minR && !imgByRow.has(maxR)) {
+        const row = ws.getRow(maxR);
+        let hasV = false;
+        for (let c = minC; c <= maxC; c++) {
+          const v = row.getCell(c).value;
+          if (v !== null && v !== undefined && String(v).trim() !== '') { hasV = true; break; }
+        }
+        if (hasV) break;
+        maxR--;
+      }
+
+      const mergeMap = new Map(), skipSet = new Set();
+      (ws.model?.merges || []).forEach((m) => {
+        const mt = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+        if (!mt) return;
+        const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
+        if (r2 < minR || r1 > maxR || c2 < minC || c1 > maxC) return;
+        const sr1 = Math.max(r1, minR), sc1 = Math.max(c1, minC);
+        const er2 = Math.min(r2, maxR), ec2 = Math.min(c2, maxC);
+        mergeMap.set(`${sr1}:${sc1}`, { rs: er2 - sr1 + 1, cs: ec2 - sc1 + 1 });
+        for (let rr = sr1; rr <= er2; rr++) for (let cc = sc1; cc <= ec2; cc++) {
+          if (rr !== sr1 || cc !== sc1) skipSet.add(`${rr}:${cc}`);
+        }
+      });
+
+      const visibleCols = [];
+      let totalW = 0;
+      for (let c = minC; c <= maxC; c++) {
+        if (ws.getColumn(c).hidden) continue;
+        const w = ws.getColumn(c).width || 10;
+        visibleCols.push({ c, w });
+        totalW += w;
+      }
+
+      const targetPxW = orient === 'landscape' ? 1090 : 760;
+      let scale = Math.min(1.12, targetPxW / Math.max(200, totalW * 7.6));
+
+      if (ws.pageSetup?.fitToPage && ws.pageSetup?.fitToHeight >= 1) {
+        let estH = 0;
+        for (let r = minR; r <= maxR; r++) {
+          const ro = ws.getRow(r);
+          if (!ro.hidden) estH += (ro.height || 18) * 1.33 * scale;
+          if (imgByRow.has(r)) estH += imgByRow.get(r).length * 260;
+        }
+        const targetH = (orient === 'landscape' ? 720 : 1040) * ws.pageSetup.fitToHeight;
+        if (estH > targetH) scale *= (targetH / estH) * 0.94;
+      }
+
+      const breakSet = new Set((ws.rowBreaks || []).map((b) => b.id));
+      html += `<div style="${sIdx > 0 ? 'break-before:page;page-break-before:always;' : ''}page:${orient === 'landscape' ? 'land' : 'port'};">`;
+      html += `<table class="xl-sheet" dir="${isRTL ? 'rtl' : 'ltr'}"><colgroup>`;
+      visibleCols.forEach((vc) => { html += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
+      html += `</colgroup><tbody>`;
+
+      for (let r = minR; r <= maxR; r++) {
+        const rowObj = ws.getRow(r);
+        if (rowObj.hidden && !imgByRow.has(r)) continue;
+        if (imgByRow.has(r)) {
+          imgByRow.get(r).forEach((src) => {
+            html += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${src}"></td></tr>`;
+          });
+        }
+        if (rowObj.hidden) continue;
+        const rhPt = rowObj.height;
+        const trStyle = rhPt ? `height:${(rhPt * 1.33 * scale).toFixed(1)}px;` : '';
+        const doBreak = breakSet.has(r) && r < maxR - 1;
+        html += `<tr style="${trStyle}break-inside:avoid;"${doBreak ? ' class="xl-break"' : ''}>`;
+        for (const vc of visibleCols) {
+          const c = vc.c;
+          if (skipSet.has(`${r}:${c}`)) continue;
+          const cell = rowObj.getCell(c);
+          const mg = mergeMap.get(`${r}:${c}`);
+          let val = '';
+          const rawV = cell.value;
+          const rf = resolveCellFormula(ws, cell);
+          if (rf) {
+            let calc = rf.result;
+            if (hf && rf.formula && rf.formula !== 'SHARED') {
+              try {
+                const sid = hf.getSheetId(ws.name);
+                const hv = hf.getCellValue({ sheet: sid, col: c - 1, row: r - 1 });
+                if (hv !== null && hv !== undefined && typeof hv !== 'object') calc = hv;
+              } catch {}
+            }
+            val = calc ?? '';
+          } else if (rawV !== null && rawV !== undefined) {
+            if (typeof rawV === 'object' && Array.isArray(rawV.richText)) val = rawV.richText.map((t) => t.text || '').join('');
+            else if (typeof rawV === 'object') val = rawV.result ?? rawV.text ?? '';
+            else val = rawV;
+          }
+          if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) {
+            val = val.toLocaleString('en-US');
+          }
+          const strVal = String(val);
+          const isShortToken = !strVal.includes(' ') && strVal.length <= 16;
+          const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '';
+          const fg = argbToCss(cell.font?.color?.argb, '#000000');
+          const fPt = cell.font?.size || 11;
+          const fPx = Math.max(7.5, fPt * 1.33 * scale).toFixed(1);
+          const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
+          const fw = cell.font?.bold ? '700' : '400';
+          const align = cell.alignment?.horizontal || (isRTL ? 'right' : 'left');
+          const wrapCss = isShortToken ? 'white-space:nowrap;overflow-wrap:normal;' : 'overflow-wrap:break-word;';
+          const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${fw};font-size:${fPx}px;text-align:${align};padding:1px 3px;${wrapCss}`;
+          html += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+        }
+        html += `</tr>`;
+      }
+      html += `</tbody></table></div>`;
+    });
+
+    $('printArea').innerHTML = html;
+    window.print();
+  } catch (err) {
+    lastExcelError = err.message;
+    $('excelErrorText').textContent = 'Excel Error: ' + err.message;
+    $('excelErrorBox').classList.remove('hidden');
+  }
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('copyStandaloneLogicBtn').onclick = () => {
+    navigator.clipboard.writeText(LOGIC_AND_PROTOCOL_V4);
+    showToast('Logic & A4 Protocol copied');
+  };
+  if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfPrint;
+});
