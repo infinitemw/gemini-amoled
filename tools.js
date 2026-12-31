@@ -953,3 +953,163 @@ document.addEventListener('DOMContentLoaded', () => {
   $('b64DecBtn').onclick = () => { try { $('b64Input').value = decodeURIComponent(escape(atob($('b64Input').value.trim()))); } catch { showToast('Invalid Base64'); } };
   initPdfStudio();
 });
+
+excelToPdfPrint = async function () {
+  if (!window.ExcelJS) return showToast('ExcelJS not loaded');
+  let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
+  if (!loadedXlsx?.buffer && !code) return showToast('Load an .xlsx file or paste an ExcelJS script first');
+  $('excelErrorBox').classList.add('hidden');
+  try {
+    const wb = new window.ExcelJS.Workbook();
+    if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
+    if (code) {
+      code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      await (new AsyncFn('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`))(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
+    }
+    let hf = null;
+    if (window.HyperFormula) {
+      try {
+        const sheetsData = {};
+        wb.worksheets.forEach((ws) => {
+          const rows = [];
+          for (let r = 1; r <= Math.min(ws.rowCount || 1, 800); r++) {
+            const row = [];
+            for (let c = 1; c <= Math.min(ws.columnCount || 1, 50); c++) {
+              const cell = ws.getRow(r).getCell(c), rf = resolveCellFormula(ws, cell);
+              if (rf && rf.formula && rf.formula !== 'SHARED') row.push('=' + rf.formula);
+              else if (cell.value && typeof cell.value === 'object' && Array.isArray(cell.value.richText)) row.push(cell.value.richText.map((t) => t.text || '').join(''));
+              else if (cell.value && typeof cell.value === 'object') row.push(cell.value.result ?? cell.value.text ?? null);
+              else row.push(cell.value ?? null);
+            }
+            rows.push(row);
+          }
+          sheetsData[ws.name] = rows;
+        });
+        hf = window.HyperFormula.buildFromSheets(sheetsData, { licenseKey: 'gpl-v3' });
+      } catch {}
+    }
+
+    let landCount = 0, portCount = 0;
+    wb.worksheets.forEach((ws) => { if (ws.pageSetup?.orientation === 'landscape') landCount++; else portCount++; });
+    const mainOrient = landCount > portCount ? 'landscape' : 'portrait';
+
+    const measureHost = document.createElement('div');
+    measureHost.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;background:#fff;color:#000;';
+    document.body.appendChild(measureHost);
+
+    let allSheetsHtml = '';
+    wb.worksheets.forEach((ws, sIdx) => {
+      const isRTL = !!ws.views?.[0]?.rightToLeft, orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : (ws.pageSetup?.orientation === 'portrait' ? 'portrait' : mainOrient);
+      let minR = 1, minC = 1, maxR = 1, maxC = 1;
+      const paMatch = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec((ws.pageSetup?.printArea || '').split(',')[0].trim());
+      if (paMatch) { minC = colToNum(paMatch[1]); minR = +paMatch[2]; maxC = colToNum(paMatch[3]); maxR = +paMatch[4]; }
+      else {
+        minR = ws.rowCount || 1; minC = ws.columnCount || 1; let found = false;
+        for (let r = 1; r <= ws.rowCount; r++) {
+          if (ws.getRow(r).hidden) continue;
+          for (let c = 1; c <= Math.min(ws.columnCount || 26, 40); c++) {
+            if (!ws.getColumn(c).hidden && ws.getRow(r).getCell(c).value !== null && ws.getRow(r).getCell(c).value !== undefined && ws.getRow(r).getCell(c).value !== '') {
+              found = true; if (r < minR) minR = r; if (c < minC) minC = c; if (r > maxR) maxR = r; if (c > maxC) maxC = c;
+            }
+          }
+        }
+        if (!found) { minR = 1; minC = 1; }
+      }
+      const imgByRow = new Map();
+      try {
+        (ws.getImages ? ws.getImages() : []).forEach((im) => {
+          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1, imgObj = wb.getImage(im.imageId);
+          if (!imgObj?.buffer) return;
+          if (!imgByRow.has(r1)) imgByRow.set(r1, []);
+          imgByRow.get(r1).push(`data:${imgObj.extension === 'png' ? 'image/png' : 'image/jpeg'};base64,${bufToBase64(imgObj.buffer)}`);
+          if (r1 > maxR) maxR = r1;
+        });
+      } catch {}
+      while (maxR > minR && !imgByRow.has(maxR)) {
+        let hasV = false;
+        for (let c = minC; c <= maxC; c++) { const v = ws.getRow(maxR).getCell(c).value; if (v !== null && v !== undefined && String(v).trim() !== '') { hasV = true; break; } }
+        if (hasV) break; maxR--;
+      }
+      const mergeMap = new Map(), skipSet = new Set();
+      (ws.model?.merges || []).forEach((m) => {
+        const mt = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/); if (!mt) return;
+        const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
+        if (r2 < minR || r1 > maxR || c2 < minC || c1 > maxC) return;
+        const sr1 = Math.max(r1, minR), sc1 = Math.max(c1, minC), er2 = Math.min(r2, maxR), ec2 = Math.min(c2, maxC);
+        mergeMap.set(`${sr1}:${sc1}`, { rs: er2 - sr1 + 1, cs: ec2 - sc1 + 1 });
+        for (let rr = sr1; rr <= er2; rr++) for (let cc = sc1; cc <= ec2; cc++) if (rr !== sr1 || cc !== sc1) skipSet.add(`${rr}:${cc}`);
+      });
+      const visibleCols = []; let totalW = 0;
+      for (let c = minC; c <= maxC; c++) { if (ws.getColumn(c).hidden) continue; const w = ws.getColumn(c).width || 10; visibleCols.push({ c, w }); totalW += w; }
+      const targetPxW = orient === 'landscape' ? 1090 : 760;
+      const scale = Math.min(1.12, targetPxW / Math.max(200, totalW * 7.6));
+
+      let tbl = `<table class="xl-sheet" dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;"><colgroup>`;
+      visibleCols.forEach((vc) => { tbl += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
+      tbl += `</colgroup><tbody>`;
+      for (let r = minR; r <= maxR; r++) {
+        const rowObj = ws.getRow(r);
+        if (rowObj.hidden && !imgByRow.has(r)) continue;
+        if (imgByRow.has(r)) imgByRow.get(r).forEach((src) => { tbl += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${src}" style="max-width:100%;max-height:230mm;"></td></tr>`; });
+        if (rowObj.hidden) continue;
+        const trStyle = rowObj.height ? `height:${(rowObj.height * 1.33 * scale).toFixed(1)}px;` : '';
+        tbl += `<tr style="${trStyle}break-inside:avoid;">`;
+        for (const vc of visibleCols) {
+          const c = vc.c; if (skipSet.has(`${r}:${c}`)) continue;
+          const cell = rowObj.getCell(c), mg = mergeMap.get(`${r}:${c}`), rf = resolveCellFormula(ws, cell);
+          let val = '';
+          if (rf) {
+            let calc = rf.result;
+            if (hf && rf.formula && rf.formula !== 'SHARED') { try { const hv = hf.getCellValue({ sheet: hf.getSheetId(ws.name), col: c - 1, row: r - 1 }); if (hv !== null && hv !== undefined && typeof hv !== 'object') calc = hv; } catch {} }
+            val = calc ?? '';
+          } else if (cell.value !== null && cell.value !== undefined) {
+            if (typeof cell.value === 'object' && Array.isArray(cell.value.richText)) val = cell.value.richText.map((t) => t.text || '').join('');
+            else if (typeof cell.value === 'object') val = cell.value.result ?? cell.value.text ?? '';
+            else val = cell.value;
+          }
+          if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) val = val.toLocaleString('en-US');
+          const strVal = String(val), isShort = !strVal.includes(' ') && strVal.length <= 16;
+          const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '', fg = argbToCss(cell.font?.color?.argb, '#000000');
+          const fPx = Math.max(7.5, (cell.font?.size || 11) * 1.33 * scale).toFixed(1);
+          const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
+          const wrapCss = isShort ? 'white-space:nowrap;overflow-wrap:normal;' : 'overflow-wrap:break-word;';
+          const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${cell.font?.bold ? 700 : 400};font-size:${fPx}px;text-align:${cell.alignment?.horizontal || (isRTL ? 'right' : 'left')};padding:1px 3px;${wrapCss}`;
+          tbl += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+        }
+        tbl += `</tr>`;
+      }
+      tbl += `</tbody></table>`;
+
+      measureHost.style.width = targetPxW + 'px';
+      measureHost.innerHTML = tbl;
+      const realH = measureHost.scrollHeight;
+      const pageH = orient === 'landscape' ? 730 : 1060;
+      const exactPages = realH / pageH;
+      let zoom = 1;
+      if (ws.pageSetup?.fitToPage && ws.pageSetup?.fitToHeight >= 1) {
+        const targetH = pageH * ws.pageSetup.fitToHeight;
+        if (realH > targetH) zoom = (targetH / realH) * 0.96;
+      } else if (exactPages > 1.02) {
+        const rem = exactPages - Math.floor(exactPages);
+        if (rem > 0 && rem <= 0.42) zoom = (Math.floor(exactPages) * pageH / realH) * 0.96;
+      }
+      allSheetsHtml += `<div style="${sIdx > 0 ? 'break-before:page;page-break-before:always;' : ''}zoom:${zoom.toFixed(3)};-webkit-print-color-adjust:exact;print-color-adjust:exact;">${tbl}</div>`;
+    });
+    measureHost.remove();
+
+    const fullDoc = `<!doctype html><html><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&display=swap" rel="stylesheet"><style>@page{size:A4 ${mainOrient};margin:4mm;}body{margin:0;background:#fff;color:#000;font-family:'Vazirmatn',Tahoma,sans-serif;}td{vertical-align:middle;line-height:1.35;}.xl-img-wrap{text-align:center;padding:4px 0;}.pbar{padding:8px;background:#111;color:#fff;text-align:center;}@media print{.pbar{display:none;}}</style></head><body><div class="pbar"><button onclick="window.print()" style="padding:8px 16px;font-size:14px;">🖨 Save as PDF</button></div>${allSheetsHtml}<script>setTimeout(()=>window.print(),450);</script></body></html>`;
+    const blobUrl = URL.createObjectURL(new Blob([fullDoc], { type: 'text/html;charset=utf-8' }));
+    const pop = window.open(blobUrl, '_blank');
+    if (!pop) {
+      let pgStyle = $('xlDynamicPage') || Object.assign(document.head.appendChild(document.createElement('style')), { id: 'xlDynamicPage' });
+      pgStyle.textContent = `@media print { @page { size: A4 ${mainOrient}; margin: 4mm; } }`;
+      $('printArea').innerHTML = allSheetsHtml;
+      setTimeout(() => window.print(), 350);
+    }
+  } catch (err) {
+    lastExcelError = err.message; $('excelErrorText').textContent = 'Excel Error: ' + err.message; $('excelErrorBox').classList.remove('hidden');
+  }
+};
+
+if ($('excelToPdfBtn')) $('excelToPdfBtn').onclick = excelToPdfPrint;
