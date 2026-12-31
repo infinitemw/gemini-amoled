@@ -123,3 +123,7 @@ textarea { resize: vertical; line-height: 1.5; }
   .xl-img-wrap { margin: 4px 0; text-align: center; }
   .xl-img-wrap img { max-width: 100%; max-height: 235mm; height: auto; display: block; margin: 0 auto; }
 }
+
+@media print {
+  .print-only { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+}
