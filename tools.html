@@ -5,12 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>AI Studio · Toolbox v20</title>
+  <title>AI Studio Toolbox · v20</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./tools.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.2/jszip.min.js"></script>
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script defer src="./tools.js"></script>
 </head>
 <body>
@@ -34,19 +38,19 @@
         <div class="card">
           <input id="inspectFileInput" type="file" multiple hidden />
           <div class="row wrap">
-            <button id="pickFileBtn" class="btn primary">📂 Pick File(s) — Excel, Word, APK, ZIP, SQLite, PDF, Image, Code</button>
+            <button id="pickFileBtn" class="btn primary">📂 Pick File(s)</button>
             <button id="clearInspectBtn" class="btn">Clear</button>
           </div>
           <div id="inspectBadges" class="badges hidden"></div>
           <div id="zipFilterWrap" class="row hidden">
-            <input id="zipFilterInput" type="text" placeholder="Filter paths (e.g. src/ or .kt or META-INF)" />
+            <input id="zipFilterInput" type="text" placeholder="Filter paths (e.g. src/ or .kt)" />
             <button id="rescanBtn" class="btn">Re-scan</button>
           </div>
           <div id="quickMediaActions" class="row wrap hidden">
-            <button id="quickImgOcrBtn" class="btn primary hidden">👁 OCR Text (FA+EN)</button>
-            <button id="quickImgPdfBtn" class="btn green hidden">📕 Image → PDF</button>
-            <button id="quickImgCompressBtn" class="btn hidden">🖼 Compress JPEG</button>
-            <button id="quickPdfPptxBtn" class="btn green hidden">📽 PDF → PowerPoint</button>
+            <button id="quickImgOcrBtn" class="btn primary hidden">👁 OCR (FA+EN)</button>
+            <button id="quickImgPdfBtn" class="btn green hidden">📕 Img → PDF</button>
+            <button id="quickImgCompressBtn" class="btn hidden">🖼 Compress</button>
+            <button id="quickPdfPptxBtn" class="btn green hidden">📽 PDF → PPTX</button>
           </div>
           <label class="switch-row">
             <span>🧠 Include Top-Down Logic + Portrait A4 Rules</span>
@@ -55,10 +59,10 @@
         </div>
         <div class="card fill">
           <div class="card-head">
-            <span id="inspectStats" class="muted">No file scanned yet</span>
+            <span id="inspectStats" class="muted">Ready (fast mode)</span>
             <button id="copyInspectBtn" class="btn primary sm">📋 Copy for AI Studio</button>
           </div>
-          <textarea id="inspectOutput" dir="auto" placeholder="Full file inspection report will appear here..."></textarea>
+          <textarea id="inspectOutput" dir="auto" placeholder="Inspection report appears here..."></textarea>
         </div>
       </section>
 
@@ -71,13 +75,13 @@
               <button id="clearBuildBtn" class="btn sm">Clear</button>
             </div>
           </div>
-          <textarea id="buildInput" rows="6" dir="auto" placeholder="Paste code, ExcelJS, === FILE: path === project, Mermaid, Tables, Word/PPT content..."></textarea>
+          <textarea id="buildInput" rows="7" dir="auto" placeholder="Paste ExcelJS, === FILE: path === project, Mermaid, Markdown..."></textarea>
         </div>
 
         <div class="card">
-          <div class="card-title">📦 Project ZIP Builder (for Termux unzip)</div>
+          <div class="card-title">📦 Project ZIP Builder</div>
           <div class="row">
-            <input id="zipNameInput" type="text" value="Project-v1.zip" placeholder="Bundle-name.zip" />
+            <input id="zipNameInput" type="text" value="Project-v1.zip" placeholder="Name.zip" />
             <button id="buildZipBtn" class="btn green">⬇ Build ZIP</button>
           </div>
           <div id="zipFilesList" class="file-list muted"></div>
@@ -87,33 +91,32 @@
         </div>
 
         <div class="card">
-          <div class="card-title">📊 Excel Engine (ExcelJS + HyperFormula + SheetJS)</div>
+          <div class="card-title">📊 Excel Engine (Direct .xlsx & Direct .pdf)</div>
           <div class="row wrap">
             <span id="baseXlsxStatus" class="pill">No base .xlsx loaded</span>
             <input id="baseXlsxInput" type="file" hidden accept=".xlsx" />
             <button id="pickBaseXlsxBtn" class="btn sm">Load Base .xlsx</button>
-            <label class="row muted" style="gap:4px;"><input id="bwPrintToggle" type="checkbox" /><span>B&W (سیاه‌وسفید)</span></label>
           </div>
           <div class="row wrap">
-            <button id="runExcelBtn" class="btn green">⚡ Run ExcelJS → .xlsx</button>
-            <button id="excelToPdfBtn" class="btn primary">🖨️ Excel → PDF (A4)</button>
-            <button id="exportTablesXlsxBtn" class="btn">Tables/JSON → .xlsx</button>
+            <button id="runExcelBtn" class="btn green">⚡ Build .xlsx</button>
+            <button id="excelToPdfBtn" class="btn primary">📕 Download PDF (A4)</button>
+            <button id="exportTablesXlsxBtn" class="btn">Tables → .xlsx</button>
             <button id="exportTablesCsvBtn" class="btn">Tables → .csv</button>
           </div>
           <div id="excelErrorBox" class="err-box hidden">
             <div id="excelErrorText"></div>
-            <button id="copyExcelErrBtn" class="btn sm danger">📋 Copy Error for AI Studio</button>
+            <button id="copyExcelErrBtn" class="btn sm danger">📋 Copy Error</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-title">📄 Docs, Presentations & Diagrams</div>
+          <div class="card-title">📄 Docs & Diagrams</div>
           <div class="row wrap">
             <button id="buildDocxBtn" class="btn">📝 Word (.docx)</button>
             <button id="buildPptxBtn" class="btn">📽 PowerPoint (.pptx)</button>
-            <button id="buildPdfBtn" class="btn">🖨 Print / PDF</button>
-            <button id="renderMermaidBtn" class="btn">🔀 Mermaid → Preview</button>
-            <button id="buildMdBtn" class="btn">📄 Save .md</button>
+            <button id="buildPdfBtn" class="btn">📕 MD → PDF</button>
+            <button id="renderMermaidBtn" class="btn">🔀 Mermaid</button>
+            <button id="buildMdBtn" class="btn">📄 .md</button>
           </div>
         </div>
       </section>
@@ -123,7 +126,7 @@
           <input id="pdfEditInput" type="file" hidden accept=".pdf,application/pdf" />
           <input id="pdfMergeInput" type="file" multiple hidden accept=".pdf,application/pdf" />
           <div class="row wrap">
-            <button id="pickPdfEditBtn" class="btn primary">📂 Pick PDF (Edit/Crop/Split)</button>
+            <button id="pickPdfEditBtn" class="btn primary">📂 Pick PDF</button>
             <button id="mergePdfsBtn" class="btn green">➕ Merge PDFs</button>
             <button id="pdfRestoreAllBtn" class="btn sm">Restore All</button>
           </div>
@@ -131,11 +134,11 @@
         </div>
         <div id="pdfWorkspace" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
           <details class="card" id="pdfCropDetails">
-            <summary class="card-title" style="cursor:pointer;">✂️ Crop All Pages Together (Tap to preview)</summary>
+            <summary class="card-title" style="cursor:pointer;">✂️ Crop All Pages Together</summary>
             <div class="row wrap" style="margin-top:6px;">
-              <span class="muted">Preview page:</span>
+              <span class="muted">Preview:</span>
               <select id="cropPreviewPageSelect" class="mini-select"></select>
-              <button id="resetCropBtn" class="btn sm">Reset Crop</button>
+              <button id="resetCropBtn" class="btn sm">Reset</button>
             </div>
             <div class="crop-stage"><canvas id="pdfCropCanvas"></canvas><div id="pdfCropGuide" class="crop-guide"></div></div>
             <div class="crop-sliders">
@@ -150,14 +153,14 @@
             <div id="pdfPagesGrid" class="pdf-grid"></div>
           </div>
           <div class="card">
-            <div class="card-title">📤 Split & Export PDFs</div>
+            <div class="card-title">📤 Split & Export</div>
             <div class="row wrap">
-              <button id="split3Btn" class="btn primary sm">Split → 3 Parts</button>
-              <button id="split2Btn" class="btn sm">Split → 2 Parts</button>
+              <button id="split3Btn" class="btn primary sm">Split → 3</button>
+              <button id="split2Btn" class="btn sm">Split → 2</button>
               <button id="export1PdfBtn" class="btn sm">Keep All → 1 PDF</button>
             </div>
             <div class="row">
-              <input id="pdfRangeInput" type="text" dir="ltr" placeholder="Ranges e.g. 2-5, 6-10" />
+              <input id="pdfRangeInput" type="text" dir="ltr" placeholder="e.g. 2-5, 6-10" />
               <button id="buildSplitPdfsBtn" class="btn green">⚡ Build</button>
             </div>
             <div id="pdfOutputList" class="row wrap"></div>
@@ -170,12 +173,12 @@
           <div class="row wrap">
             <button id="pullHtmlBtn" class="btn sm">Pull HTML</button>
             <button id="runArtifactBtn" class="btn sm primary">▶ Run</button>
-            <button id="recordCanvasBtn" class="btn sm">🎬 Record (5s)</button>
-            <button id="svgPngBtn" class="btn sm">🖼 SVG → PNG</button>
+            <button id="recordCanvasBtn" class="btn sm">🎬 Record</button>
+            <button id="svgPngBtn" class="btn sm">🖼 SVG→PNG</button>
             <button id="fullscreenArtifactBtn" class="btn sm">⛶ Full</button>
             <button id="downloadHtmlBtn" class="btn sm green">⬇ .html</button>
           </div>
-          <textarea id="artifactInput" rows="4" dir="ltr" placeholder="Paste HTML / Game / Canvas / SVG / Chart code here..."></textarea>
+          <textarea id="artifactInput" rows="4" dir="ltr" placeholder="Paste HTML / Game / Canvas / SVG..."></textarea>
         </div>
         <div id="artifactFrameWrap" class="artifact-wrap">
           <iframe id="artifactFrame" sandbox="allow-scripts allow-forms allow-modals"></iframe>
@@ -185,54 +188,41 @@
       <section id="tab-utils" class="tab-panel">
         <div class="card">
           <div class="card-title">🧠 Standalone Top-Down Logic + Portrait A4 Rules</div>
-          <button id="copyStandaloneLogicBtn" class="btn primary">📋 Copy Logic & Protocol Prompt</button>
+          <button id="copyStandaloneLogicBtn" class="btn primary">📋 Copy Logic & Protocol</button>
         </div>
         <div class="card">
-          <div class="card-title">🐍 Python Sandbox (Pyodide — loads on demand)</div>
+          <div class="card-title">🐍 Python Sandbox (Pyodide)</div>
           <textarea id="pyInput" rows="4" dir="ltr" placeholder="import sys&#10;print(sys.version)"></textarea>
-          <div class="row wrap">
-            <button id="runPyBtn" class="btn green sm">▶ Run Python</button>
-            <span id="pyStatus" class="muted">Not loaded yet</span>
-          </div>
+          <div class="row wrap"><button id="runPyBtn" class="btn green sm">▶ Run Python</button><span id="pyStatus" class="muted">Loads on demand</span></div>
           <pre id="pyOutput" class="code-out hidden" dir="ltr"></pre>
           <div id="pyDownloads" class="row wrap"></div>
         </div>
         <div class="card">
-          <div class="card-title">⚖️ Code / Text Diff Compare</div>
-          <div class="row">
-            <textarea id="diffOld" rows="3" dir="auto" placeholder="Old text..."></textarea>
-            <textarea id="diffNew" rows="3" dir="auto" placeholder="New text..."></textarea>
-          </div>
-          <button id="runDiffBtn" class="btn sm primary">Compare Diff</button>
+          <div class="card-title">⚖️ Diff Compare</div>
+          <div class="row"><textarea id="diffOld" rows="3" dir="auto" placeholder="Old..."></textarea><textarea id="diffNew" rows="3" dir="auto" placeholder="New..."></textarea></div>
+          <button id="runDiffBtn" class="btn sm primary">Compare</button>
           <div id="diffOut" class="diff-out hidden" dir="ltr"></div>
         </div>
         <div class="card">
-          <div class="card-title">{} JSON ↔ YAML Formatter</div>
-          <textarea id="jsonInput" rows="4" dir="ltr" placeholder='{"key": "value"}'></textarea>
+          <div class="card-title">{} JSON ↔ YAML</div>
+          <textarea id="jsonInput" rows="4" dir="ltr" placeholder='{"key":"value"}'></textarea>
           <div class="row wrap">
-            <button id="jsonPrettyBtn" class="btn sm primary">Format JSON</button>
+            <button id="jsonPrettyBtn" class="btn sm primary">Format</button>
             <button id="jsonMinBtn" class="btn sm">Minify</button>
-            <button id="jsonToYamlBtn" class="btn sm">JSON → YAML</button>
-            <button id="yamlToJsonBtn" class="btn sm">YAML → JSON</button>
+            <button id="jsonToYamlBtn" class="btn sm">JSON→YAML</button>
+            <button id="yamlToJsonBtn" class="btn sm">YAML→JSON</button>
           </div>
         </div>
         <div class="card">
-          <div class="card-title">📱 QR Code & 🔐 Base64</div>
-          <div class="row">
-            <input id="qrInput" type="text" dir="auto" placeholder="Link, Wi-Fi or text for QR..." />
-            <button id="makeQrBtn" class="btn sm primary">QR</button>
-          </div>
+          <div class="card-title">📱 QR & 🔐 Base64</div>
+          <div class="row"><input id="qrInput" type="text" dir="auto" placeholder="Text/URL for QR..." /><button id="makeQrBtn" class="btn sm primary">QR</button></div>
           <div id="qrBox" class="hidden" style="background:#fff;padding:10px;width:fit-content;border-radius:8px;margin:4px auto;"></div>
           <textarea id="b64Input" rows="2" dir="auto" placeholder="Text or Base64..."></textarea>
-          <div class="row">
-            <button id="b64EncBtn" class="btn sm">Encode B64</button>
-            <button id="b64DecBtn" class="btn sm">Decode B64</button>
-          </div>
+          <div class="row"><button id="b64EncBtn" class="btn sm">Encode</button><button id="b64DecBtn" class="btn sm">Decode</button></div>
         </div>
       </section>
     </main>
   </div>
-  <div id="printArea" class="print-only"></div>
   <div id="toast" class="toast hidden"></div>
 </body>
 </html>

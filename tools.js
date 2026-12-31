@@ -1,59 +1,63 @@
 const $ = (id) => document.getElementById(id);
 let loadedXlsx = null, lastPickedFiles = [], lastImageFile = null, lastPdfFile = null, lastExcelError = '';
 let pyodideInst = null;
-const loadedScripts = new Set();
+const loadedLibs = new Set();
 
 const LIBS = {
-  marked: 'https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js',
-  dompurify: 'https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js',
-  katexCss: 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css',
-  katex: 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js',
-  hljsCss: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css',
-  hljs: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js',
-  mermaid: 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js',
-  xlsx: 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js',
   exceljs: 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
   hyperformula: 'https://cdn.jsdelivr.net/npm/hyperformula/dist/hyperformula.full.min.js',
-  jszip: 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.2/jszip.min.js',
+  html2canvas: 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+  jspdf: 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  pdflib: 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js',
+  pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
   docx: 'https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js',
   mammoth: 'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.13.1/mammoth.browser.min.js',
   pptx: 'https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js',
-  pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
-  pdflib: 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js',
-  jspdf: 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  mermaid: 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js',
+  katex: 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js',
   papa: 'https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.7.2/papaparse.min.js',
   yaml: 'https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js',
-  qrcode: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+  qr: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
   diff: 'https://cdnjs.cloudflare.com/ajax/libs/jsdiff/5.1.0/diff.min.js',
   sql: 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.6.2/sql-wasm.js',
   tesseract: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
   pyodide: 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/pyodide.js'
 };
 
-function loadScriptOnce(url) {
-  if (loadedScripts.has(url)) return Promise.resolve();
+function loadUrlOnce(url) {
+  if (loadedLibs.has(url)) return Promise.resolve();
   return new Promise((res, rej) => {
     const s = document.createElement('script');
     s.src = url;
-    s.onload = () => { loadedScripts.add(url); res(); };
-    s.onerror = () => rej(new Error('Failed: ' + url));
+    s.onload = () => { loadedLibs.add(url); res(); };
+    s.onerror = () => rej(new Error('Failed to load ' + url));
     document.head.appendChild(s);
   });
 }
+async function ensureLibs(...keys) {
+  for (const k of keys) await loadUrlOnce(LIBS[k] || k);
+}
 
-async function need(...keys) {
-  await Promise.all(keys.map((k) => {
-    const u = LIBS[k];
-    if (!u) return Promise.resolve();
-    if (u.endsWith('.css')) {
-      if (loadedScripts.has(u)) return Promise.resolve();
-      loadedScripts.add(u);
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = u;
-      document.head.appendChild(l);
-      return Promise.resolve();
-    }
-    return loadScriptOnce(u);
-  }));
+const DB_NAME = 'tb_state_v1';
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('kv')) r.result.createObjectStore('kv'); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function saveXlsxState(obj) {
+  try {
+    const db = await openDB();
+    await new Promise((res) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(obj, 'baseXlsx'); tx.oncomplete = res; });
+  } catch {}
+}
+async function loadXlsxState() {
+  try {
+    const db = await openDB();
+    return await new Promise((res) => { const q = db.transaction('kv', 'readonly').objectStore('kv').get('baseXlsx'); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); });
+  } catch { return null; }
 }
 
 const LOGIC_AND_PROTOCOL = `---
@@ -82,11 +86,10 @@ function showToast(msg) {
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1200);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 function bufToBase64(buf) {
-  const bytes = new Uint8Array(buf);
-  let bin = '';
+  const bytes = new Uint8Array(buf); let bin = '';
   for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(bin);
 }
@@ -95,23 +98,12 @@ function argbToCss(argb, fallback) {
   if (argb.length === 8) return argb.startsWith('00') ? fallback : '#' + argb.slice(2);
   return argb.length === 6 ? '#' + argb : fallback;
 }
-function colToNum(letter) {
-  let n = 0;
-  for (const ch of letter.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
-  return n;
+function colToNum(letter) { let n = 0; for (const ch of letter.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64); return n; }
+function numToCol(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function shiftFormulaCols(f, off) {
+  return f.replace(/(\$?)([A-Z]{1,3})(\$?\d+)/g, (m, d1, col, row) => d1 === '$' ? m : numToCol(Math.max(1, colToNum(col) + off)) + row);
 }
-function numToCol(n) {
-  let s = '';
-  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
-  return s;
-}
-function shiftFormulaCols(formula, colOffset) {
-  return formula.replace(/(\$?)([A-Z]{1,3})(\$?\d+)/g, (m, d1, col, row) => d1 === '$' ? m : numToCol(Math.max(1, colToNum(col) + colOffset)) + row);
-}
-function unhideCols(ws, fromCol, toCol) {
-  const s = typeof fromCol === 'string' ? colToNum(fromCol) : fromCol, e = typeof toCol === 'string' ? colToNum(toCol) : toCol;
-  for (let c = s; c <= e; c++) ws.getColumn(c).hidden = false;
-}
+function unhideCols(ws, a, b) { const s = typeof a === 'string' ? colToNum(a) : a, e = typeof b === 'string' ? colToNum(b) : b; for (let c = s; c <= e; c++) ws.getColumn(c).hidden = false; }
 function copyColumnsBlock(ws, fromCol, toCol, fromRow, toRow, destStartCol) {
   const sCol = typeof fromCol === 'string' ? colToNum(fromCol) : fromCol, eCol = typeof toCol === 'string' ? colToNum(toCol) : toCol, dCol = typeof destStartCol === 'string' ? colToNum(destStartCol) : destStartCol, offset = dCol - sCol;
   for (let c = sCol; c <= eCol; c++) { const dc = ws.getColumn(c + offset); dc.hidden = false; dc.width = ws.getColumn(c).width || 14; }
@@ -145,8 +137,7 @@ function resolveCellFormula(ws, cell) {
         const dr = cell.row - master.row, dc = cell.col - master.col;
         f = mf.replace(/"[^"]*"|(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (m, cA, col, rA, row) => {
           if (m.startsWith('"')) return m;
-          const nc = cA ? col : numToCol(Math.max(1, colToNum(col) + dc)), nr = rA ? row : Math.max(1, +row + dr);
-          return `${cA}${nc}${rA}${nr}`;
+          return `${cA}${cA ? col : numToCol(Math.max(1, colToNum(col) + dc))}${rA}${rA ? row : Math.max(1, +row + dr)}`;
         });
       }
     } catch {}
@@ -156,8 +147,8 @@ function resolveCellFormula(ws, cell) {
 }
 
 async function inspectXlsx(buf, fileName) {
-  showToast('Loading Excel engine...');
-  await need('exceljs');
+  $('inspectStats').textContent = 'Loading Excel engine...';
+  await ensureLibs('exceljs');
   let out = `[FILE TYPE: Excel .xlsx | Name: ${fileName}]\n`;
   const wb = new window.ExcelJS.Workbook();
   await wb.xlsx.load(buf.slice(0));
@@ -167,11 +158,7 @@ async function inspectXlsx(buf, fileName) {
     out += `\n=== Sheet ${idx + 1}: "${ws.name}" (rows:${ws.rowCount}, cols:${ws.columnCount}, RTL:${!!v0.rightToLeft}, gridLines:${v0.showGridLines !== false}, freeze:${v0.xSplit || 0}x${v0.ySplit || 0}) ===\n`;
     out += `PageSetup: paper=${ps.paperSize || 'auto'}, orient=${ps.orientation || 'auto'}, fitToPage=${!!ps.fitToPage}, fitW=${ps.fitToWidth ?? '-'}, fitH=${ps.fitToHeight ?? '-'}, scale=${ps.scale ?? '-'}, printArea=${ps.printArea || 'none'}, margins=${mg.left ?? '-'}/${mg.right ?? '-'}/${mg.top ?? '-'}/${mg.bottom ?? '-'}\n`;
     const hiddenCols = [], widths = [];
-    for (let c = 1; c <= 60; c++) {
-      const col = ws.getColumn(c);
-      if (col.hidden) hiddenCols.push(col.letter);
-      if (c <= Math.max(ws.columnCount || 16, 26)) widths.push(`${col.letter}:${Math.round(col.width || 9)}${col.hidden ? '(H)' : ''}`);
-    }
+    for (let c = 1; c <= 60; c++) { const col = ws.getColumn(c); if (col.hidden) hiddenCols.push(col.letter); if (c <= Math.max(ws.columnCount || 16, 26)) widths.push(`${col.letter}:${Math.round(col.width || 9)}${col.hidden ? '(H)' : ''}`); }
     if (hiddenCols.length) out += `HIDDEN_COLUMNS (1..60): ${hiddenCols.join(', ')}\n`;
     out += `ColWidths: ${widths.join(', ')}\n`;
     const hiddenRows = [];
@@ -179,13 +166,7 @@ async function inspectXlsx(buf, fileName) {
     if (hiddenRows.length) out += `HIDDEN_ROWS: ${hiddenRows.join(', ')}\n`;
     try {
       const imgs = typeof ws.getImages === 'function' ? ws.getImages() : [];
-      if (imgs.length) {
-        const locs = imgs.map((im, ii) => {
-          const tl = im.range?.tl || {}, br = im.range?.br || {};
-          return `Img${ii + 1}:${numToCol(Math.floor(tl.nativeCol ?? tl.col ?? 0) + 1)}${Math.floor(tl.nativeRow ?? tl.row ?? 0) + 1}:${numToCol(Math.floor(br.nativeCol ?? br.col ?? 0) + 1)}${Math.floor(br.nativeRow ?? br.row ?? 0) + 1}`;
-        });
-        out += `EmbeddedImages: ${locs.join(', ')}\n`;
-      }
+      if (imgs.length) out += `EmbeddedImages: ${imgs.map((im, ii) => { const tl = im.range?.tl || {}, br = im.range?.br || {}; return `Img${ii + 1}:${numToCol(Math.floor(tl.nativeCol ?? tl.col ?? 0) + 1)}${Math.floor(tl.nativeRow ?? tl.row ?? 0) + 1}:${numToCol(Math.floor(br.nativeCol ?? br.col ?? 0) + 1)}${Math.floor(br.nativeRow ?? br.row ?? 0) + 1}`; }).join(', ')}\n`;
     } catch {}
     const merges = ws.model?.merges || [];
     if (merges.length) out += `Merges (${merges.length}): ${merges.join(', ')}\n`;
@@ -199,17 +180,14 @@ async function inspectXlsx(buf, fileName) {
         if (cell.numFmt && cell.numFmt !== 'General') fmts.add(cell.numFmt);
         const v = cell.value;
         if (v !== null && v !== undefined && v !== '') {
-          let s = '';
-          const rf = resolveCellFormula(ws, cell);
+          let s = ''; const rf = resolveCellFormula(ws, cell);
           if (rf) s = `=${rf.formula}(${rf.result ?? ''})`;
           else if (typeof v === 'object' && Array.isArray(v.richText)) s = v.richText.map((t) => t.text || '').join('');
           else if (typeof v === 'object') s = String(v.text ?? v.result ?? '');
           else s = String(v);
           const meta = [];
           if (cell.fill?.fgColor?.argb && cell.fill.fgColor.argb !== 'FFFFFFFF') meta.push(`bg:${cell.fill.fgColor.argb}`);
-          if (cell.font?.bold) meta.push('B');
-          if (cell.alignment?.wrapText) meta.push('w');
-          if (cell.border?.top || cell.border?.left) meta.push('b');
+          if (cell.font?.bold) meta.push('B'); if (cell.alignment?.wrapText) meta.push('w'); if (cell.border?.top || cell.border?.left) meta.push('b');
           cells.push(`${cell.address}:${s}${meta.length ? `[${meta.join(',')}]` : ''}`);
         }
       }
@@ -222,7 +200,6 @@ async function inspectXlsx(buf, fileName) {
 }
 
 async function inspectArchive(buf, fileName, pathFilter) {
-  await need('jszip');
   const zip = await window.JSZip.loadAsync(buf), entries = Object.values(zip.files).filter((f) => !f.dir);
   let out = `[ARCHIVE: ${fileName} | Total files: ${entries.length}]\nFile Tree:\n` + entries.slice(0, 260).map((f) => `- ${f.name}`).join('\n') + (entries.length > 260 ? `\n...(+${entries.length - 260} more)` : '') + '\n\n';
   const textExts = /\.(txt|md|json|properties|gradle|kts|kt|java|js|ts|jsx|tsx|html|css|scss|svg|yml|yaml|sh|sql|csv|version|xml|pro|cfg|ini)$/i;
@@ -256,45 +233,46 @@ async function runInspect(files) {
     if (ext === 'xlsx') {
       const buf = await file.arrayBuffer();
       loadedXlsx = { name: file.name, buffer: buf.slice(0) };
+      saveXlsxState(loadedXlsx);
       $('baseXlsxStatus').textContent = `Base: ${file.name}`;
       combined += await inspectXlsx(buf, file.name) + '\n';
     } else if (['xls', 'ods', 'csv'].includes(ext)) {
-      await need('xlsx');
       const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' });
       combined += `[Spreadsheet: ${file.name}]\n`;
       wb.SheetNames.forEach((n) => { combined += `--- ${n} ---\n${window.XLSX.utils.sheet_to_csv(wb.Sheets[n])}\n`; });
     } else if (ext === 'docx') {
-      await need('mammoth');
+      await ensureLibs('mammoth');
       const res = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
       combined += `[WORD .docx: ${file.name}]\n${res.value.slice(0, 140000)}\n`;
     } else if (['db', 'sqlite', 'sqlite3'].includes(ext)) {
-      showToast('Loading SQLite engine...');
-      await need('sql');
+      showToast('Loading SQLite...'); await ensureLibs('sql');
       const SQL = await window.initSqlJs({ locateFile: (f) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.6.2/${f}` });
       const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
-      let out = `[SQLITE DATABASE: ${file.name}]\n`;
       const tbls = db.exec("SELECT name, sql FROM sqlite_master WHERE type='table'");
-      if (tbls.length) for (const row of tbls[0].values) {
-        out += `\n=== Table: ${row[0]} ===\nSchema: ${row[1]}\n`;
-        try { const res = db.exec(`SELECT * FROM "${String(row[0]).replace(/"/g, '""')}" LIMIT 40`); if (res.length) { out += res[0].columns.join(' | ') + '\n'; res[0].values.forEach((r) => { out += r.join(' | ') + '\n'; }); } } catch {}
+      combined += `[SQLITE: ${file.name}]\n`;
+      if (tbls.length) for (const r of tbls[0].values) {
+        combined += `\n=== Table: ${r[0]} ===\n${r[1]}\n`;
+        try { const q = db.exec(`SELECT * FROM "${String(r[0]).replace(/"/g, '""')}" LIMIT 40`); if (q.length) { combined += q[0].columns.join(' | ') + '\n'; q[0].values.forEach((v) => { combined += v.join(' | ') + '\n'; }); } } catch {}
       }
-      db.close(); combined += out.slice(0, 140000) + '\n';
+      db.close();
     } else if (['apk', 'zip', 'aab', 'jar'].includes(ext)) {
       $('zipFilterWrap').classList.remove('hidden');
       combined += await inspectArchive(await file.arrayBuffer(), file.name, filter) + '\n';
     } else if (ext === 'pdf') {
       lastPdfFile = file; $('quickMediaActions').classList.remove('hidden'); $('quickPdfPptxBtn').classList.remove('hidden');
-      await need('pdfjs');
+      await ensureLibs('pdfjs');
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-      let out = `[PDF: ${file.name} | Pages: ${pdf.numPages}]\n`;
-      for (let p = 1; p <= Math.min(pdf.numPages, 60); p++) { const tc = await (await pdf.getPage(p)).getTextContent(); out += `\n--- Page ${p} ---\n${tc.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim()}\n`; }
-      combined += out + '\n';
+      combined += `[PDF: ${file.name} | Pages: ${pdf.numPages}]\n`;
+      for (let p = 1; p <= Math.min(pdf.numPages, 60); p++) {
+        const tc = await (await pdf.getPage(p)).getTextContent();
+        combined += `\n--- Page ${p} ---\n${tc.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim()}\n`;
+      }
     } else if (file.type.startsWith('image/')) {
       lastImageFile = file; $('quickMediaActions').classList.remove('hidden');
       ['quickImgOcrBtn', 'quickImgPdfBtn', 'quickImgCompressBtn'].forEach((id) => $(id).classList.remove('hidden'));
       const dims = await new Promise((res) => { const img = new Image(), u = URL.createObjectURL(file); img.onload = () => { URL.revokeObjectURL(u); res(`${img.naturalWidth}x${img.naturalHeight}`); }; img.onerror = () => res('unknown'); img.src = u; });
-      combined += `[Image: ${file.name} | ${dims} | ${(file.size / 1024).toFixed(1)} KB — attach image directly in AI Studio or tap OCR above]\n`;
+      combined += `[Image: ${file.name} | ${dims} | ${(file.size / 1024).toFixed(1)} KB]\n`;
     } else {
       combined += `=== FILE: ${file.name} ===\n${(await file.text()).slice(0, 120000)}\n=== END FILE ===\n\n`;
     }
@@ -312,7 +290,8 @@ function updateInspectBox(rawBody) {
 function parseProjectFiles(text) {
   const files = [], used = new Set();
   const addFile = (path, content) => {
-    let p = path.trim().replace(/^\/+/, '').replace(/[`*"':]/g, ''); if (!p) return;
+    let p = path.trim().replace(/^\/+/, '').replace(/[`*"':]/g, '');
+    if (!p) return;
     let c = content.replace(/^\s*```[\w-]*\r?\n/, '').replace(/\r?\n```\s*$/, '');
     while (used.has(p)) p = 'dup-' + p;
     used.add(p); files.push({ path: p, content: c });
@@ -334,9 +313,12 @@ function parseProjectFiles(text) {
 }
 
 function extractCodeByLang(text, langs) {
-  const re = /```([\w-]*)\r?\n([\s\S]*?)```/gi;
-  let m, fallback = '';
-  while ((m = re.exec(text)) !== null) { const l = (m[1] || '').toLowerCase(); if (langs.includes(l)) return m[2]; if (!fallback && (l === 'js' || l === 'javascript')) fallback = m[2]; }
+  const re = /```([\w-]*)\r?\n([\s\S]*?)```/gi; let m, fallback = '';
+  while ((m = re.exec(text)) !== null) {
+    const l = (m[1] || '').toLowerCase();
+    if (langs.includes(l)) return m[2];
+    if (!fallback && (l === 'js' || l === 'javascript')) fallback = m[2];
+  }
   if (langs.includes('exceljs') && /(workbook|ExcelJS|copyColumnsBlock|unhideCols|getWorksheet|getCell|getColumn)\b/.test(text)) return text;
   return fallback;
 }
@@ -344,38 +326,36 @@ function extractCodeByLang(text, langs) {
 function analyzeBuildText() {
   const txt = $('buildInput').value, proj = parseProjectFiles(txt);
   const tags = [];
-  if (extractCodeByLang(txt, ['exceljs'])) tags.push('ExcelJS script');
-  if (proj.length) tags.push(`${proj.length} file(s) for ZIP`);
-  if (/^\s*\|.+\|\s*$/m.test(txt)) tags.push('Markdown table(s)');
-  if (/```mermaid/i.test(txt)) tags.push('Mermaid diagram');
+  if (extractCodeByLang(txt, ['exceljs'])) tags.push('ExcelJS');
+  if (proj.length) tags.push(`${proj.length} file(s) ZIP`);
+  if (/^\s*\|.+\|\s*$/m.test(txt)) tags.push('Tables');
+  if (/```mermaid/i.test(txt)) tags.push('Mermaid');
   $('buildDetected').textContent = tags.length ? 'Detected: ' + tags.join(' · ') : 'Paste AI Studio response below';
-  $('zipFilesList').innerHTML = proj.length ? proj.map((f) => `• ${f.path} (${f.content.length} chars)`).join('<br>') : '';
+  $('zipFilesList').innerHTML = proj.length ? proj.map((f) => `• ${f.path} (${f.content.length})`).join('<br>') : '';
 }
 
 async function buildZipBundle() {
-  await need('jszip');
   const files = parseProjectFiles($('buildInput').value);
   if (!files.length) return showToast('No files or code blocks detected');
-  const zip = new window.JSZip();
-  files.forEach((f) => zip.file(f.path, f.content));
+  const zip = new window.JSZip(); files.forEach((f) => zip.file(f.path, f.content));
   let zipName = $('zipNameInput').value.trim() || 'Project.zip';
   if (!zipName.endsWith('.zip')) zipName += '.zip';
   localStorage.setItem('tools_last_zipname', zipName);
   downloadBlob(await zip.generateAsync({ type: 'blob' }), zipName);
   $('termuxCmdWrap').classList.remove('hidden');
   $('termuxCmdBox').textContent = `unzip -o ~/storage/downloads/${zipName} && git add -A && git commit -m "update" && git push`;
-  showToast(`Downloaded ${zipName} (${files.length} files)`);
+  showToast(`Downloaded ${zipName}`);
 }
 
 async function runExcelScript() {
-  await need('exceljs');
   let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
-  if (!code) return showToast('No exceljs or js code block found');
-  code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
+  if (!code) return showToast('No exceljs code found');
   $('excelErrorBox').classList.add('hidden');
   try {
+    await ensureLibs('exceljs');
     const wb = new window.ExcelJS.Workbook();
     if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
+    code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
     const fn = new (Object.getPrototypeOf(async function () {}).constructor)('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`);
     const customName = await fn(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
     wb.worksheets.forEach((s) => { if (s.pageSetup?.fitToPage && s.properties) s.properties.outlineProperties = undefined; });
@@ -389,23 +369,25 @@ async function runExcelScript() {
   }
 }
 
-async function excelToPdfPrint() {
+async function excelToPdfDirect() {
+  const btn = $('excelToPdfBtn');
   let code = extractCodeByLang($('buildInput').value, ['exceljs', 'js', 'javascript']);
   if (!loadedXlsx?.buffer && !code) return showToast('Load an .xlsx file or paste an ExcelJS script first');
   $('excelErrorBox').classList.add('hidden');
-  const pWin = window.open('', '_blank');
-  if (pWin) {
-    pWin.document.write('<!doctype html><html><body style="background:#000;color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh">Preparing A4 PDF...</body></html>');
-  }
+  btn.disabled = true; btn.textContent = '⏳ Loading PDF engines...';
+
   try {
-    await need('exceljs', 'hyperformula');
-    const isBW = $('bwPrintToggle').checked;
+    await ensureLibs('exceljs', 'html2canvas', 'jspdf');
+    try { await ensureLibs('hyperformula'); } catch {}
+    await document.fonts.ready;
+
     const wb = new window.ExcelJS.Workbook();
     if (loadedXlsx?.buffer) await wb.xlsx.load(loadedXlsx.buffer.slice(0));
     if (code) {
       code = code.replace(/^\s*(?:import|const|let|var)\s+.*(?:require\(['"]exceljs['"]\)|from\s+['"]exceljs['"]).*;?\s*$/gm, '');
       await (new (Object.getPrototypeOf(async function () {}).constructor)('workbook', 'ExcelJS', 'ws', 'copyColumnsBlock', 'unhideCols', `{\n${code}\n}`))(wb, window.ExcelJS, wb.worksheets[0], copyColumnsBlock, unhideCols);
     }
+
     let hf = null;
     if (window.HyperFormula) {
       try {
@@ -429,16 +411,19 @@ async function excelToPdfPrint() {
       } catch {}
     }
 
-    let landCount = 0, portCount = 0;
-    wb.worksheets.forEach((ws) => { if (ws.pageSetup?.orientation === 'landscape') landCount++; else portCount++; });
-    const mainOrient = landCount > portCount ? 'landscape' : 'portrait';
-    const measureHost = document.createElement('div');
-    measureHost.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;background:#fff;color:#000;font-family:Tahoma,sans-serif;';
-    document.body.appendChild(measureHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-15000px;top:0;background:#fff;color:#000;font-family:Vazirmatn,Tahoma,sans-serif;';
+    document.body.appendChild(host);
 
-    let allSheetsHtml = '';
-    wb.worksheets.forEach((ws, sIdx) => {
-      const isRTL = !!ws.views?.[0]?.rightToLeft, orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : (ws.pageSetup?.orientation === 'portrait' ? 'portrait' : mainOrient);
+    let pdfDoc = null;
+    let totalBuiltPages = 0;
+
+    for (let sIdx = 0; sIdx < wb.worksheets.length; sIdx++) {
+      const ws = wb.worksheets[sIdx], isRTL = !!ws.views?.[0]?.rightToLeft;
+      const orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : 'portrait';
+      const targetPxW = orient === 'landscape' ? 1085 : 755;
+      const pageMaxPxH = orient === 'landscape' ? 715 : 1030;
+
       let minR = 1, minC = 1, maxR = 1, maxC = 1;
       const paMatch = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec((ws.pageSetup?.printArea || '').split(',')[0].trim());
       if (paMatch) { minC = colToNum(paMatch[1]); minR = +paMatch[2]; maxC = colToNum(paMatch[3]); maxR = +paMatch[4]; }
@@ -454,51 +439,47 @@ async function excelToPdfPrint() {
         if (!found) { minR = 1; minC = 1; }
       }
 
-      const imgByRow = new Map(), imgRowSpan = new Set();
+      const imgByRow = new Map();
       try {
         (ws.getImages ? ws.getImages() : []).forEach((im) => {
-          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1;
-          const r2 = Math.floor(im.range?.br?.nativeRow ?? im.range?.br?.row ?? r1 - 1) + 1;
-          const imgObj = wb.getImage(im.imageId); if (!imgObj?.buffer) return;
+          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1, imgObj = wb.getImage(im.imageId);
+          if (!imgObj?.buffer) return;
           if (!imgByRow.has(r1)) imgByRow.set(r1, []);
           imgByRow.get(r1).push(`data:${imgObj.extension === 'png' ? 'image/png' : 'image/jpeg'};base64,${bufToBase64(imgObj.buffer)}`);
-          for (let rr = r1; rr <= r2; rr++) imgRowSpan.add(rr);
           if (r1 > maxR) maxR = r1;
         });
       } catch {}
+      while (maxR > minR && !imgByRow.has(maxR)) {
+        let hasV = false;
+        for (let c = minC; c <= maxC; c++) { const v = ws.getRow(maxR).getCell(c).value; if (v !== null && v !== undefined && String(v).trim() !== '') { hasV = true; break; } }
+        if (hasV) break; maxR--;
+      }
 
-      const rowHasText = (r) => {
-        const ro = ws.getRow(r);
-        for (let c = minC; c <= maxC; c++) { const v = ro.getCell(c).value; if (v !== null && v !== undefined && String(v).trim() !== '') return true; }
-        return false;
-      };
-      while (maxR > minR && !imgByRow.has(maxR) && !rowHasText(maxR)) maxR--;
-
-      const mergeMap = new Map(), skipSet = new Set();
+      const mergeMap = new Map(), skipSet = new Set(), mergeBottomByTop = new Map();
       (ws.model?.merges || []).forEach((m) => {
         const mt = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/); if (!mt) return;
         const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
         if (r2 < minR || r1 > maxR || c2 < minC || c1 > maxC) return;
         const sr1 = Math.max(r1, minR), sc1 = Math.max(c1, minC), er2 = Math.min(r2, maxR), ec2 = Math.min(c2, maxC);
         mergeMap.set(`${sr1}:${sc1}`, { rs: er2 - sr1 + 1, cs: ec2 - sc1 + 1 });
+        if (er2 > sr1) mergeBottomByTop.set(sr1, Math.max(mergeBottomByTop.get(sr1) || sr1, er2));
         for (let rr = sr1; rr <= er2; rr++) for (let cc = sc1; cc <= ec2; cc++) if (rr !== sr1 || cc !== sc1) skipSet.add(`${rr}:${cc}`);
       });
 
       const visibleCols = []; let totalW = 0;
       for (let c = minC; c <= maxC; c++) { if (ws.getColumn(c).hidden) continue; const w = ws.getColumn(c).width || 10; visibleCols.push({ c, w }); totalW += w; }
-      const targetPxW = orient === 'landscape' ? 1085 : 755;
       const baseScale = Math.min(1.12, targetPxW / Math.max(200, totalW * 7.6));
+      const colGroupHtml = `<colgroup>${visibleCols.map((vc) => `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`).join('')}</colgroup>`;
 
-      const buildTable = (sc) => {
-        let tbl = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;"><colgroup>`;
-        visibleCols.forEach((vc) => { tbl += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
-        tbl += `</colgroup><tbody>`;
-        for (let r = minR; r <= maxR; r++) {
+      const buildRowsHtml = (sc, rFrom, rTo, isSingleSlice) => {
+        let rowsOut = '';
+        for (let r = rFrom; r <= rTo; r++) {
           const rowObj = ws.getRow(r);
-          if (imgByRow.has(r)) imgByRow.get(r).forEach((src) => { tbl += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" style="text-align:center;padding:3px 0;"><img src="${src}" style="max-width:100%;max-height:${Math.round(215 * Math.min(1, sc / baseScale))}mm;${isBW ? 'filter:grayscale(1) contrast(1.15);' : ''}"></td></tr>`; });
-          if (rowObj.hidden || (imgRowSpan.has(r) && !rowHasText(r))) continue;
-          const trH = rowObj.height ? `height:${(rowObj.height * 1.25 * sc).toFixed(1)}px;` : '';
-          tbl += `<tr style="${trH}break-inside:avoid;">`;
+          if (rowObj.hidden && !imgByRow.has(r)) continue;
+          if (imgByRow.has(r)) imgByRow.get(r).forEach((src) => { rowsOut += `<tr><td colspan="${visibleCols.length}" style="text-align:center;padding:3px 0;"><img src="${src}" style="max-width:100%;max-height:${Math.round(215 * Math.min(1, sc / baseScale))}mm;"></td></tr>`; });
+          if (rowObj.hidden) continue;
+          const trH = rowObj.height ? `height:${(rowObj.height * 1.28 * sc).toFixed(1)}px;` : '';
+          rowsOut += `<tr data-r="${r}" style="${trH}">`;
           for (const vc of visibleCols) {
             const c = vc.c; if (skipSet.has(`${r}:${c}`)) continue;
             const cell = rowObj.getCell(c), mg = mergeMap.get(`${r}:${c}`), rf = resolveCellFormula(ws, cell);
@@ -514,65 +495,111 @@ async function excelToPdfPrint() {
             }
             if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) val = val.toLocaleString('en-US');
             const strVal = String(val), isShort = !strVal.includes(' ') && strVal.length <= 16;
-            const bg = isBW ? '' : (cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '');
-            const fg = isBW ? '#000000' : argbToCss(cell.font?.color?.argb, '#000000');
-            const fPx = Math.max(6.5, (cell.font?.size || 11) * 1.25 * sc).toFixed(1);
-            const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? `1px solid ${isBW ? '#222' : '#444'}` : 'none';
+            const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '', fg = argbToCss(cell.font?.color?.argb, '#000000');
+            const fPx = Math.max(6.5, (cell.font?.size || 11) * 1.28 * sc).toFixed(1);
+            const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
             const wrapCss = isShort ? 'white-space:nowrap;overflow-wrap:normal;' : 'overflow-wrap:break-word;';
             const pad = Math.max(0.5, 1.5 * (sc / baseScale)).toFixed(1);
-            const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${cell.font?.bold ? 700 : 400};font-size:${fPx}px;text-align:${cell.alignment?.horizontal || (isRTL ? 'right' : 'left')};padding:${pad}px 3px;line-height:1.24;${wrapCss}`;
-            tbl += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+            const rsAttr = mg ? ` rowspan="${isSingleSlice ? Math.min(mg.rs, rTo - r + 1) : mg.rs}" colspan="${mg.cs}"` : '';
+            const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${cell.font?.bold ? 700 : 400};font-size:${fPx}px;text-align:${cell.alignment?.horizontal || (isRTL ? 'right' : 'left')};padding:${pad}px 3px;line-height:1.28;${wrapCss}`;
+            rowsOut += `<td${rsAttr} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
           }
-          tbl += `</tr>`;
+          rowsOut += `</tr>`;
         }
-        return tbl + `</tbody></table>`;
+        return rowsOut;
       };
 
-      let finalTbl = buildTable(baseScale);
-      measureHost.style.width = targetPxW + 'px';
-      measureHost.innerHTML = finalTbl;
-      const realH = measureHost.scrollHeight, pageH = orient === 'landscape' ? 660 : 960, exactPages = realH / pageH;
-      let targetPages = 0;
-      if (ws.pageSetup?.fitToPage && ws.pageSetup?.fitToHeight >= 1 && exactPages > ws.pageSetup.fitToHeight) targetPages = ws.pageSetup.fitToHeight;
-      else if (exactPages >= 3 && (exactPages - Math.floor(exactPages)) <= 0.60) targetPages = Math.floor(exactPages);
-      else if (exactPages > 1.02 && (exactPages - Math.floor(exactPages)) <= 0.50) targetPages = Math.floor(exactPages);
-
-      if (targetPages >= 1) {
-        let low = 0.35, high = 1.0, bestTbl = finalTbl;
-        for (let step = 0; step < 5; step++) {
-          const mid = (low + high) / 2, tryTbl = buildTable(baseScale * mid);
-          measureHost.innerHTML = tryTbl;
-          if (measureHost.scrollHeight <= pageH * targetPages * 0.96) { bestTbl = tryTbl; low = mid; } else high = mid;
+      const paginateAtScale = (sc) => {
+        host.style.width = targetPxW + 'px';
+        host.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${buildRowsHtml(sc, minR, maxR, false)}</tbody></table>`;
+        const trs = Array.from(host.querySelectorAll('tbody tr'));
+        const pages = []; let curRows = [], curH = 0;
+        for (let i = 0; i < trs.length; i++) {
+          const h = trs[i].offsetHeight || 18, rNum = Number(trs[i].dataset.r || 0);
+          if (curRows.length && curH + h > pageMaxPxH) {
+            pages.push({ r1: Number(curRows[0].dataset.r || minR), r2: Number(curRows[curRows.length - 1].dataset.r || rNum - 1), h: curH });
+            curRows = []; curH = 0;
+          }
+          if (rNum) curRows.push(trs[i]);
+          curH += h;
         }
-        finalTbl = bestTbl;
-      }
-      allSheetsHtml += `<div style="${sIdx > 0 ? 'break-before:page;page-break-before:always;' : ''}-webkit-print-color-adjust:exact;print-color-adjust:exact;">${finalTbl}</div>`;
-    });
-    measureHost.remove();
+        if (curRows.length) pages.push({ r1: Number(curRows[0].dataset.r || minR), r2: Number(curRows[curRows.length - 1].dataset.r || maxR), h: curH });
+        return pages;
+      };
 
-    const fullDoc = `<!doctype html><html><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&display=swap" rel="stylesheet"><style>@page{size:A4 ${mainOrient};margin:4mm;}body{margin:0;background:#fff;color:#000;font-family:'Vazirmatn',Tahoma,sans-serif;}td{vertical-align:middle;}</style></head><body>${allSheetsHtml}<script>window.onload=()=>setTimeout(()=>window.print(),350);<\/script></body></html>`;
-    if (pWin) {
-      pWin.document.open(); pWin.document.write(fullDoc); pWin.document.close();
-    } else {
-      $('printArea').innerHTML = allSheetsHtml; setTimeout(() => window.print(), 300);
+      let sc = baseScale;
+      let pages = paginateAtScale(sc);
+      const fitH = (ws.pageSetup?.fitToPage && ws.pageSetup?.fitToHeight >= 1) ? ws.pageSetup.fitToHeight : 0;
+      let goalPages = 0;
+      if (fitH >= 1 && pages.length > fitH) goalPages = fitH;
+      else if (pages.length > 1 && pages[pages.length - 1].h <= pageMaxPxH * 0.45) goalPages = pages.length - 1;
+
+      if (goalPages >= 1) {
+        let lo = 0.35, hi = 1.0, bestSc = sc, bestPages = pages;
+        for (let it = 0; it < 5; it++) {
+          const mid = (lo + hi) / 2, cand = paginateAtScale(baseScale * mid);
+          if (cand.length <= goalPages) { bestSc = baseScale * mid; bestPages = cand; lo = mid; }
+          else hi = mid;
+        }
+        sc = bestSc; pages = bestPages;
+      }
+
+      for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+        totalBuiltPages++;
+        btn.textContent = `⏳ Rendering S${sIdx + 1} P${pIdx + 1}/${pages.length}...`;
+        const pg = pages[pIdx];
+        const pageDiv = document.createElement('div');
+        pageDiv.style.cssText = `width:${targetPxW}px;padding:12px;background:#fff;color:#000;font-family:Vazirmatn,Tahoma,sans-serif;`;
+        pageDiv.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${buildRowsHtml(sc, pg.r1, pg.r2, true)}</tbody></table>`;
+        host.innerHTML = '';
+        host.appendChild(pageDiv);
+
+        const canvas = await window.html2canvas(pageDiv, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const imgData = canvas.toDataURL('image/jpeg', 0.92);
+        const pageWmm = orient === 'landscape' ? 297 : 210, pageHmm = orient === 'landscape' ? 210 : 297;
+        const margin = 4, availW = pageWmm - margin * 2, availH = pageHmm - margin * 2;
+        const ratio = Math.min(availW / canvas.width, availH / canvas.height);
+        const drawW = canvas.width * ratio, drawH = canvas.height * ratio;
+        const drawX = (pageWmm - drawW) / 2;
+
+        if (!pdfDoc) pdfDoc = new window.jspdf.jsPDF({ orientation: orient === 'landscape' ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true });
+        else pdfDoc.addPage('a4', orient === 'landscape' ? 'l' : 'p');
+
+        pdfDoc.addImage(imgData, 'JPEG', drawX, margin, drawW, drawH);
+        canvas.width = 0; canvas.height = 0;
+        pageDiv.remove();
+      }
     }
+    host.remove();
+    if (!pdfDoc) return showToast('No content to export');
+    const outName = (loadedXlsx?.name ? loadedXlsx.name.replace(/\.xlsx$/i, '') : 'excel') + '-A4.pdf';
+    pdfDoc.save(outName);
+    showToast(`Saved ${outName} (${totalBuiltPages} pages)`);
   } catch (err) {
-    if (pWin) pWin.close();
-    lastExcelError = err.message; $('excelErrorText').textContent = 'Excel Error: ' + err.message; $('excelErrorBox').classList.remove('hidden');
+    lastExcelError = err.message; $('excelErrorText').textContent = 'PDF Error: ' + err.message; $('excelErrorBox').classList.remove('hidden');
+  } finally {
+    btn.disabled = false; btn.textContent = '📕 Download PDF (A4)';
   }
 }
 
 function parseMarkdownTables(md) {
   const lines = md.split(/\r?\n/), tables = []; let cur = [];
-  const flush = () => { if (cur.length >= 2 && /^\s*\|?[\s:-]+\|/.test(cur[1])) { const rows = cur.filter((_, i) => i !== 1).map((l) => l.replace(/^\s*\||\|\s*$/g, '').split('|').map((c) => c.trim())); if (rows.length) tables.push(rows); } cur = []; };
-  for (const l of lines) { if (l.trim().includes('|')) cur.push(l); else flush(); } flush(); return tables;
+  const flush = () => {
+    if (cur.length >= 2 && /^\s*\|?[\s:-]+\|/.test(cur[1])) {
+      const rows = cur.filter((_, i) => i !== 1).map((l) => l.replace(/^\s*\||\|\s*$/g, '').split('|').map((c) => c.trim()));
+      if (rows.length) tables.push(rows);
+    }
+    cur = [];
+  };
+  for (const l of lines) { if (l.trim().includes('|')) cur.push(l); else flush(); }
+  flush(); return tables;
 }
 
 async function exportTables(asCsv) {
-  await need('xlsx', 'papa');
   const txt = $('buildInput').value, tables = parseMarkdownTables(txt);
   if (asCsv) {
-    if (!tables.length) return showToast('No table found');
+    if (!tables.length) return showToast('No Markdown table found');
+    try { await ensureLibs('papa'); } catch {}
     const csv = '\uFEFF' + (window.Papa ? window.Papa.unparse(tables[0]) : tables[0].map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n'));
     return downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `table-${Date.now()}.csv`);
   }
@@ -582,50 +609,70 @@ async function exportTables(asCsv) {
     window.XLSX.writeFile(wb, `tables-${Date.now()}.xlsx`); return showToast('Excel created');
   }
   const jsonCode = extractCodeByLang(txt, ['json']);
-  if (jsonCode) { try { const arr = JSON.parse(jsonCode); if (Array.isArray(arr)) { const ws = window.XLSX.utils.json_to_sheet(arr); ws['!views'] = [{ rightToLeft: true }]; window.XLSX.utils.book_append_sheet(wb, ws, 'Data'); window.XLSX.writeFile(wb, `data-${Date.now()}.xlsx`); return showToast('Excel from JSON created'); } } catch {} }
-  showToast('No tables or JSON found');
+  if (jsonCode) { try { const arr = JSON.parse(jsonCode); if (Array.isArray(arr)) { const ws = window.XLSX.utils.json_to_sheet(arr); ws['!views'] = [{ rightToLeft: true }]; window.XLSX.utils.book_append_sheet(wb, ws, 'Data'); window.XLSX.writeFile(wb, `data-${Date.now()}.xlsx`); return showToast('Excel created'); } } catch {} }
+  showToast('No Markdown tables or JSON arrays found');
 }
 
 async function buildWordDoc() {
-  await need('docx');
-  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste text first');
+  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste text or docxjs code first');
+  await ensureLibs('docx');
   const code = extractCodeByLang(txt, ['docxjs', 'docx']);
-  if (code) { try { const doc = await (new (Object.getPrototypeOf(async function () {}).constructor)('docx', code))(window.docx); return downloadBlob(await window.docx.Packer.toBlob(doc), `doc-${Date.now()}.docx`); } catch (e) { return showToast(e.message); } }
+  if (code) { try { const doc = await (new (Object.getPrototypeOf(async function () {}).constructor)('docx', code))(window.docx); return downloadBlob(await window.docx.Packer.toBlob(doc), `doc-${Date.now()}.docx`); } catch (e) { return showToast('docxjs error: ' + e.message); } }
   const { Document, Packer, Paragraph, TextRun, HeadingLevel } = window.docx;
   const children = txt.split(/\r?\n/).map((line) => {
     const clean = line.replace(/\*\*/g, ''), isRTL = /[\u0600-\u06FF]/.test(clean), hm = clean.match(/^(#{1,3})\s+(.*)/);
     if (hm) return new Paragraph({ heading: hm[1].length === 1 ? HeadingLevel.HEADING_1 : hm[1].length === 2 ? HeadingLevel.HEADING_2 : HeadingLevel.HEADING_3, bidirectional: isRTL, children: [new TextRun({ text: hm[2], rightToLeft: isRTL })] });
-    const b = clean.match(/^[-*]\s+(.*)/);
-    return new Paragraph({ bullet: b ? { level: 0 } : undefined, bidirectional: isRTL, children: [new TextRun({ text: b ? b[1] : clean, rightToLeft: isRTL })] });
+    const bul = clean.match(/^[-*]\s+(.*)/);
+    return new Paragraph({ bullet: bul ? { level: 0 } : undefined, bidirectional: isRTL, children: [new TextRun({ text: bul ? bul[1] : clean, rightToLeft: isRTL })] });
   });
-  downloadBlob(await Packer.toBlob(new Document({ sections: [{ children }] })), `doc-${Date.now()}.docx`);
-  showToast('Word (.docx) downloaded');
+  downloadBlob(await Packer.toBlob(new Document({ sections: [{ children }] })), `document-${Date.now()}.docx`);
+  showToast('Word downloaded');
 }
 
 async function buildPptxDoc() {
-  await need('pptx');
-  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste text first');
+  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste content first');
+  await ensureLibs('pptx');
   const code = extractCodeByLang(txt, ['pptxgen', 'pptx']);
-  if (code) { try { const p = new window.PptxGenJS(); await (new (Object.getPrototypeOf(async function () {}).constructor)('pptx', 'PptxGenJS', code))(p, window.PptxGenJS); await p.writeFile({ fileName: `slides-${Date.now()}.pptx` }); return; } catch (e) { return showToast(e.message); } }
-  const p = new window.PptxGenJS();
+  if (code) { try { const pptx = new window.PptxGenJS(); await (new (Object.getPrototypeOf(async function () {}).constructor)('pptx', 'PptxGenJS', code))(pptx, window.PptxGenJS); await pptx.writeFile({ fileName: `slides-${Date.now()}.pptx` }); return showToast('PowerPoint downloaded'); } catch (e) { return showToast('pptxgen error: ' + e.message); } }
+  const pptx = new window.PptxGenJS();
   txt.split(/\n(?=##?\s|---\s*$)/m).filter((s) => s.trim()).forEach((sec) => {
-    const lines = sec.replace(/^---\s*/, '').trim().split(/\r?\n/), title = lines[0].replace(/^#+\s*/, '').replace(/\*\*/g, ''), body = lines.slice(1).join('\n').replace(/\*\*/g, '').trim(), isRTL = /[\u0600-\u06FF]/.test(sec), sl = p.addSlide();
-    sl.background = { color: '0F172A' };
-    sl.addText(title, { x: 0.6, y: 0.5, w: 8.8, h: 1, fontSize: 24, bold: true, color: '93C5FD', align: isRTL ? 'right' : 'left', rtlMode: isRTL });
-    if (body) sl.addText(body, { x: 0.6, y: 1.6, w: 8.8, h: 3.6, fontSize: 15, color: 'F3F4F6', align: isRTL ? 'right' : 'left', rtlMode: isRTL, valign: 'top' });
+    const lines = sec.replace(/^---\s*/, '').trim().split(/\r?\n/), title = lines[0].replace(/^#+\s*/, '').replace(/\*\*/g, ''), body = lines.slice(1).join('\n').replace(/\*\*/g, '').trim(), isRTL = /[\u0600-\u06FF]/.test(sec), slide = pptx.addSlide();
+    slide.background = { color: '0F172A' };
+    slide.addText(title, { x: 0.6, y: 0.5, w: 8.8, h: 1, fontSize: 24, bold: true, color: '93C5FD', align: isRTL ? 'right' : 'left', rtlMode: isRTL });
+    if (body) slide.addText(body, { x: 0.6, y: 1.6, w: 8.8, h: 3.6, fontSize: 15, color: 'F3F4F6', align: isRTL ? 'right' : 'left', rtlMode: isRTL, valign: 'top' });
   });
-  await p.writeFile({ fileName: `slides-${Date.now()}.pptx` });
+  await pptx.writeFile({ fileName: `slides-${Date.now()}.pptx` });
+  showToast('PowerPoint downloaded');
 }
 
-async function buildPrintablePdf() {
-  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste text first');
-  await need('marked', 'dompurify', 'katex', 'katexCss', 'hljs', 'hljsCss');
-  let html = window.DOMPurify.sanitize(window.marked.parse(txt));
+async function buildMdToPdfDirect() {
+  const txt = $('buildInput').value.trim(); if (!txt) return showToast('Paste Markdown or text first');
+  showToast('Building PDF...');
+  await ensureLibs('html2canvas', 'jspdf');
+  try { await ensureLibs('katex'); } catch {}
+  let html = window.marked && window.DOMPurify ? window.DOMPurify.sanitize(window.marked.parse(txt)) : `<pre>${txt}</pre>`;
   if (window.katex) html = html.replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (m, d1, d2) => { try { return window.katex.renderToString((d1 || d2).trim(), { displayMode: !!d1, throwOnError: false }); } catch { return m; } });
-  const pa = $('printArea'); pa.innerHTML = html;
-  pa.querySelectorAll('p,li,h1,h2,h3,table').forEach((el) => el.setAttribute('dir', /[\u0600-\u06FF]/.test(el.textContent) ? 'rtl' : 'ltr'));
-  if (window.hljs) pa.querySelectorAll('pre code').forEach((b) => window.hljs.highlightElement(b));
-  setTimeout(() => window.print(), 250);
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:-15000px;top:0;width:740px;padding:18px;background:#fff;color:#000;font-family:Vazirmatn,Tahoma,sans-serif;font-size:13px;line-height:1.6;';
+  box.innerHTML = html;
+  box.querySelectorAll('p,li,h1,h2,h3,table').forEach((el) => el.setAttribute('dir', /[\u0600-\u06FF]/.test(el.textContent) ? 'rtl' : 'ltr'));
+  document.body.appendChild(box);
+  const canvas = await window.html2canvas(box, { scale: 2, backgroundColor: '#fff', logging: false });
+  box.remove();
+  const pdf = new window.jspdf.jsPDF('p', 'mm', 'a4');
+  const pageHpx = Math.floor(canvas.width * (289 / 202));
+  let y = 0, pg = 0;
+  while (y < canvas.height) {
+    const sliceH = Math.min(pageHpx, canvas.height - y);
+    const sc = document.createElement('canvas'); sc.width = canvas.width; sc.height = sliceH;
+    sc.getContext('2d').drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+    if (pg++ > 0) pdf.addPage();
+    pdf.addImage(sc.toDataURL('image/jpeg', 0.92), 'JPEG', 4, 4, 202, (sliceH / canvas.width) * 202);
+    sc.width = 0; sc.height = 0; y += sliceH;
+  }
+  canvas.width = 0; canvas.height = 0;
+  pdf.save(`doc-${Date.now()}.pdf`);
+  showToast('PDF downloaded');
 }
 
 function initPdfStudio() {
@@ -660,16 +707,18 @@ function initPdfStudio() {
     const box = page.getCropBox() || page.getMediaBox(), rot = (((page.getRotation()?.angle || 0) % 360) + 360) % 360;
     let uT = tPct, uB = bPct, uL = lPct, uR = rPct;
     if (rot === 90) { uL = tPct; uR = bPct; uB = lPct; uT = rPct; } else if (rot === 180) { uT = bPct; uB = tPct; uL = rPct; uR = lPct; } else if (rot === 270) { uR = tPct; uL = bPct; uT = lPct; uB = rPct; }
-    const nx = box.x + (uL / 100) * box.width, ny = box.y + (uB / 100) * box.height;
-    page.setCropBox(nx, ny, Math.max(20, box.width * (1 - (uL + uR) / 100)), Math.max(20, box.height * (1 - (uT + uB) / 100)));
-    page.setMediaBox(nx, ny, Math.max(20, box.width * (1 - (uL + uR) / 100)), Math.max(20, box.height * (1 - (uT + uB) / 100)));
+    page.setCropBox(box.x + (uL / 100) * box.width, box.y + (uB / 100) * box.height, Math.max(20, box.width * (1 - (uL + uR) / 100)), Math.max(20, box.height * (1 - (uT + uB) / 100)));
+    page.setMediaBox(box.x + (uL / 100) * box.width, box.y + (uB / 100) * box.height, Math.max(20, box.width * (1 - (uL + uR) / 100)), Math.max(20, box.height * (1 - (uT + uB) / 100)));
   };
   const buildSplits = async () => {
     if (!pdfSrcBytes) return showToast('Load a PDF first');
-    await need('pdflib', 'jszip');
-    const groups = $('pdfRangeInput').value.trim().split(',').map((g) => { const pages = []; g.split('+').forEach((tok) => { const m = tok.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/); if (!m) return; const a = +m[1], b = m[2] ? +m[2] : a; for (let p = Math.min(a, b); p <= Math.max(a, b); p++) if (p >= 1 && p <= totalPages) pages.push(p); }); return pages; }).filter((g) => g.length);
+    await ensureLibs('pdflib');
+    const groups = $('pdfRangeInput').value.trim().split(',').map((g) => {
+      const pages = []; g.split('+').forEach((tok) => { const m = tok.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/); if (!m) return; const a = +m[1], b = m[2] ? +m[2] : a; for (let p = Math.min(a, b); p <= Math.max(a, b); p++) if (p >= 1 && p <= totalPages) pages.push(p); }); return pages;
+    }).filter((g) => g.length);
     if (!groups.length) return showToast('Invalid page ranges');
     const t = +$('cropTop').value, b = +$('cropBottom').value, l = +$('cropLeft').value, r = +$('cropRight').value;
+    if (t + b >= 95 || l + r >= 95) return showToast('Crop too large');
     const outBox = $('pdfOutputList'); outBox.innerHTML = '<span class="muted">Building...</span>';
     const srcDoc = await window.PDFLib.PDFDocument.load(pdfSrcBytes), built = [], base = pdfFileName.replace(/\.pdf$/i, '');
     for (let i = 0; i < groups.length; i++) {
@@ -680,18 +729,21 @@ function initPdfStudio() {
     outBox.innerHTML = '';
     built.forEach((f, idx) => { const btn = document.createElement('button'); btn.className = 'btn green sm'; btn.textContent = `⬇ Part ${idx + 1} (${f.count}p)`; btn.onclick = () => downloadBlob(new Blob([f.bytes], { type: 'application/pdf' }), f.name); outBox.appendChild(btn); });
     if (built.length > 1 && window.JSZip) { const zb = document.createElement('button'); zb.className = 'btn primary sm'; zb.textContent = '📦 All (.zip)'; zb.onclick = async () => { const z = new window.JSZip(); built.forEach((f) => z.file(f.name, f.bytes)); downloadBlob(await z.generateAsync({ type: 'blob' }), `${base}-parts.zip`); }; outBox.appendChild(zb); }
+    showToast(`Ready: ${built.length} PDF(s)`);
   };
   const splitN = (n) => {
     const kept = getKept(); if (!kept.length) return showToast('No kept pages');
     const groups = [], base = Math.floor(kept.length / n), rem = kept.length % n; let idx = 0;
-    for (let i = 0; i < n; i++) { const size = base + (i < rem ? 1 : 0); if (size > 0) { const ch = kept.slice(idx, idx + size); idx += size; const runs = []; let s = ch[0], e = ch[0]; for (let j = 1; j < ch.length; j++) { if (ch[j] === e + 1) e = ch[j]; else { runs.push(s === e ? `${s}` : `${s}-${e}`); s = e = ch[j]; } } runs.push(s === e ? `${s}` : `${s}-${e}`); groups.push(runs.join('+')); } }
+    for (let i = 0; i < n; i++) {
+      const size = base + (i < rem ? 1 : 0);
+      if (size > 0) { const ch = kept.slice(idx, idx + size); idx += size; const runs = []; let s = ch[0], e = ch[0]; for (let j = 1; j < ch.length; j++) { if (ch[j] === e + 1) e = ch[j]; else { runs.push(s === e ? `${s}` : `${s}-${e}`); s = e = ch[j]; } } runs.push(s === e ? `${s}` : `${s}-${e}`); groups.push(runs.join('+')); }
+    }
     $('pdfRangeInput').value = groups.join(', '); buildSplits();
   };
-
   $('pickPdfEditBtn').onclick = () => $('pdfEditInput').click();
   $('pdfEditInput').onchange = async (e) => {
     const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
-    await need('pdfjs', 'pdflib');
+    await ensureLibs('pdfjs', 'pdflib');
     pdfFileName = f.name; pdfSrcBytes = new Uint8Array(await f.arrayBuffer());
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     pdfJsDoc = await window.pdfjsLib.getDocument({ data: pdfSrcBytes.slice() }).promise;
@@ -702,10 +754,10 @@ function initPdfStudio() {
   $('mergePdfsBtn').onclick = () => $('pdfMergeInput').click();
   $('pdfMergeInput').onchange = async (e) => {
     const files = Array.from(e.target.files || []); e.target.value = ''; if (files.length < 2) return showToast('Pick at least 2 PDFs');
-    await need('pdflib');
+    await ensureLibs('pdflib'); showToast('Merging...');
     const merged = await window.PDFLib.PDFDocument.create();
     for (const f of files) { const src = await window.PDFLib.PDFDocument.load(await f.arrayBuffer()); (await merged.copyPages(src, src.getPageIndices())).forEach((p) => merged.addPage(p)); }
-    downloadBlob(new Blob([await merged.save()], { type: 'application/pdf' }), `merged-${Date.now()}.pdf`);
+    downloadBlob(new Blob([await merged.save()], { type: 'application/pdf' }), `merged-${Date.now()}.pdf`); showToast('Merged PDF downloaded');
   };
   $('pdfRestoreAllBtn').onclick = () => { deletedPages.clear(); document.querySelectorAll('.pdf-page-card').forEach((c) => c.classList.remove('deleted')); updateKept(); };
   ['cropTop', 'cropBottom', 'cropLeft', 'cropRight'].forEach((id) => { $(id).oninput = updateGuide; });
@@ -714,36 +766,42 @@ function initPdfStudio() {
   $('split3Btn').onclick = () => splitN(3); $('split2Btn').onclick = () => splitN(2); $('export1PdfBtn').onclick = () => splitN(1); $('buildSplitPdfsBtn').onclick = buildSplits;
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   const savedZip = localStorage.getItem('tools_last_zipname'); if (savedZip) $('zipNameInput').value = savedZip;
-  document.querySelectorAll('.tab-btn').forEach((btn) => { btn.onclick = () => { document.querySelectorAll('.tab-btn, .tab-panel').forEach((x) => x.classList.remove('active')); btn.classList.add('active'); $('tab-' + btn.dataset.tab).classList.add('active'); }; });
+  const restored = await loadXlsxState();
+  if (restored?.buffer) { loadedXlsx = restored; $('baseXlsxStatus').textContent = `Base: ${restored.name}`; }
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.onclick = () => { document.querySelectorAll('.tab-btn, .tab-panel').forEach((x) => x.classList.remove('active')); btn.classList.add('active'); $('tab-' + btn.dataset.tab).classList.add('active'); };
+  });
   $('pickFileBtn').onclick = () => $('inspectFileInput').click();
   $('inspectFileInput').onchange = (e) => { if (e.target.files?.length) runInspect(e.target.files); e.target.value = ''; };
   $('rescanBtn').onclick = () => { if (lastPickedFiles.length) runInspect(lastPickedFiles); };
   $('includeLogicToggle').onchange = () => { if (updateInspectBox._raw) updateInspectBox(updateInspectBox._raw); };
   $('clearInspectBtn').onclick = () => { lastPickedFiles = []; $('inspectOutput').value = ''; $('inspectBadges').classList.add('hidden'); $('inspectStats').textContent = 'Cleared'; };
-  $('copyInspectBtn').onclick = () => { navigator.clipboard.writeText($('inspectOutput').value); showToast('Copied'); };
+  $('copyInspectBtn').onclick = () => { navigator.clipboard.writeText($('inspectOutput').value); showToast('Copied for AI Studio'); };
 
   $('quickImgOcrBtn').onclick = async () => {
-    if (!lastImageFile) return; $('inspectStats').textContent = 'Loading OCR...';
-    try { await need('tesseract'); const w = await window.Tesseract.createWorker('fas+eng'); const { data: { text } } = await w.recognize(lastImageFile); await w.terminate(); updateInspectBox(`[OCR: ${lastImageFile.name}]\n${text.trim()}`); showToast('OCR complete'); } catch (e) { showToast(e.message); }
+    if (!lastImageFile) return; $('inspectStats').textContent = 'Loading OCR (FA+EN)...';
+    try { await ensureLibs('tesseract'); const w = await window.Tesseract.createWorker('fas+eng'); const { data: { text } } = await w.recognize(lastImageFile); await w.terminate(); updateInspectBox(`[OCR: ${lastImageFile.name}]\n${text.trim()}`); showToast('OCR complete'); } catch (e) { showToast('OCR error: ' + e.message); }
   };
   $('quickImgPdfBtn').onclick = async () => {
-    if (!lastImageFile) return; await need('jspdf');
+    if (!lastImageFile) return; await ensureLibs('jspdf');
     const img = new Image(), u = URL.createObjectURL(lastImageFile);
     img.onload = () => { URL.revokeObjectURL(u); const pdf = new window.jspdf.jsPDF({ orientation: img.width > img.height ? 'l' : 'p', unit: 'px', format: [img.width, img.height] }); pdf.addImage(img, 'JPEG', 0, 0, img.width, img.height); pdf.save(lastImageFile.name.replace(/\.\w+$/, '.pdf')); };
     img.src = u;
   };
   $('quickImgCompressBtn').onclick = () => {
-    if (!lastImageFile) return; const img = new Image(), u = URL.createObjectURL(lastImageFile);
+    if (!lastImageFile) return;
+    const img = new Image(), u = URL.createObjectURL(lastImageFile);
     img.onload = () => { URL.revokeObjectURL(u); const c = document.createElement('canvas'), max = 1600; let w = img.width, h = img.height; if (w > max || h > max) { const s = max / Math.max(w, h); w = Math.round(w * s); h = Math.round(h * s); } c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h); c.toBlob((b) => downloadBlob(b, 'compressed-' + lastImageFile.name.replace(/\.\w+$/, '.jpg')), 'image/jpeg', 0.82); };
     img.src = u;
   };
   $('quickPdfPptxBtn').onclick = async () => {
-    if (!lastPdfFile) return; await need('pdfjs', 'pptx');
+    if (!lastPdfFile) return; await ensureLibs('pdfjs', 'pptx'); showToast('Converting PDF to slides...');
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await lastPdfFile.arrayBuffer()) }).promise, pptx = new window.PptxGenJS(), vp1 = (await pdf.getPage(1)).getViewport({ scale: 1 });
-    pptx.defineLayout({ name: 'PDF', width: Math.min(56, vp1.width / 72), height: Math.min(56, vp1.height / 72) }); pptx.layout = 'PDF';
+    const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await lastPdfFile.arrayBuffer()) }).promise, pptx = new window.PptxGenJS();
+    const vp1 = (await pdf.getPage(1)).getViewport({ scale: 1 }); pptx.defineLayout({ name: 'PDF', width: Math.min(56, vp1.width / 72), height: Math.min(56, vp1.height / 72) }); pptx.layout = 'PDF';
     for (let p = 1; p <= Math.min(pdf.numPages, 35); p++) { const vp = (await pdf.getPage(p)).getViewport({ scale: 1.5 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await (await pdf.getPage(p)).render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; pptx.addSlide().addImage({ data: c.toDataURL('image/jpeg', 0.88), x: 0, y: 0, w: '100%', h: '100%' }); }
     await pptx.writeFile({ fileName: lastPdfFile.name.replace(/\.pdf$/i, '.pptx') });
   };
@@ -754,37 +812,42 @@ document.addEventListener('DOMContentLoaded', () => {
   $('buildZipBtn').onclick = buildZipBundle;
   $('copyTermuxCmdBtn').onclick = () => { navigator.clipboard.writeText($('termuxCmdBox').textContent); showToast('Copied'); };
   $('pickBaseXlsxBtn').onclick = () => $('baseXlsxInput').click();
-  $('baseXlsxInput').onchange = async (e) => { const f = e.target.files?.[0]; if (!f) return; loadedXlsx = { name: f.name, buffer: await f.arrayBuffer() }; $('baseXlsxStatus').textContent = `Base: ${f.name}`; showToast('Loaded'); };
-  $('runExcelBtn').onclick = runExcelScript; $('excelToPdfBtn').onclick = excelToPdfPrint;
-  $('copyExcelErrBtn').onclick = () => { navigator.clipboard.writeText(`ExcelJS error:\n${lastExcelError}\nFix inside \`\`\`exceljs.`); showToast('Copied'); };
-  $('exportTablesXlsxBtn').onclick = () => exportTables(false); $('exportTablesCsvBtn').onclick = () => exportTables(true);
-  $('buildDocxBtn').onclick = buildWordDoc; $('buildPptxBtn').onclick = buildPptxDoc; $('buildPdfBtn').onclick = buildPrintablePdf;
+  $('baseXlsxInput').onchange = async (e) => { const f = e.target.files?.[0]; if (!f) return; loadedXlsx = { name: f.name, buffer: await f.arrayBuffer() }; saveXlsxState(loadedXlsx); $('baseXlsxStatus').textContent = `Base: ${f.name}`; showToast('Base Excel saved'); };
+  $('runExcelBtn').onclick = runExcelScript;
+  $('excelToPdfBtn').onclick = excelToPdfDirect;
+  $('copyExcelErrBtn').onclick = () => { navigator.clipboard.writeText(`ExcelJS error:\n${lastExcelError}\nFix inside \`\`\`exceljs.`); showToast('Error copied'); };
+  $('exportTablesXlsxBtn').onclick = () => exportTables(false);
+  $('exportTablesCsvBtn').onclick = () => exportTables(true);
+  $('buildDocxBtn').onclick = buildWordDoc;
+  $('buildPptxBtn').onclick = buildPptxDoc;
+  $('buildPdfBtn').onclick = buildMdToPdfDirect;
   $('buildMdBtn').onclick = () => downloadBlob(new Blob([$('buildInput').value], { type: 'text/markdown;charset=utf-8' }), `output-${Date.now()}.md`);
   $('renderMermaidBtn').onclick = async () => {
-    await need('mermaid'); const code = extractCodeByLang($('buildInput').value, ['mermaid']) || $('buildInput').value.trim(); if (!code) return showToast('No mermaid found');
-    try { window.mermaid.initialize({ startOnLoad: false, theme: 'dark' }); const { svg } = await window.mermaid.render('m_' + Date.now(), code); const h = `<!doctype html><html><body style="margin:0;background:#000;display:grid;place-items:center;min-height:100vh;">${svg}</body></html>`; $('artifactInput').value = h; $('artifactFrame').srcdoc = h; document.querySelector('.tab-btn[data-tab="artifact"]').click(); } catch (e) { showToast(e.message); }
+    await ensureLibs('mermaid');
+    const code = extractCodeByLang($('buildInput').value, ['mermaid']) || $('buildInput').value.trim(); if (!code) return showToast('No mermaid diagram');
+    try { window.mermaid.initialize({ startOnLoad: false, theme: 'dark' }); const { svg } = await window.mermaid.render('m_' + Date.now(), code); const h = `<!doctype html><html><body style="margin:0;background:#000;display:grid;place-items:center;min-height:100vh;">${svg}</body></html>`; $('artifactInput').value = h; $('artifactFrame').srcdoc = h; document.querySelector('.tab-btn[data-tab="artifact"]').click(); } catch (e) { showToast('Mermaid error: ' + e.message); }
   };
 
   const frame = $('artifactFrame');
-  frame.srcdoc = '<!doctype html><html><body style="margin:0;background:#000;color:#666;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;font-size:13px">Paste HTML / Game / Canvas / SVG / Chart code above and tap Run</body></html>';
+  frame.srcdoc = '<!doctype html><html><body style="margin:0;background:#000;color:#666;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;font-size:13px">Paste HTML / Game / Canvas / SVG and tap Run</body></html>';
   $('pullHtmlBtn').onclick = () => { const h = extractCodeByLang($('buildInput').value, ['html', 'htm']); if (!h) return showToast('No HTML found'); $('artifactInput').value = h; frame.srcdoc = h; };
   $('runArtifactBtn').onclick = () => { frame.srcdoc = $('artifactInput').value; };
   $('fullscreenArtifactBtn').onclick = () => $('artifactFrameWrap').classList.toggle('fullscreen');
   $('downloadHtmlBtn').onclick = () => downloadBlob(new Blob([$('artifactInput').value], { type: 'text/html;charset=utf-8' }), `artifact-${Date.now()}.html`);
   $('recordCanvasBtn').onclick = () => {
-    try { const canvas = frame.contentDocument?.querySelector('canvas'); if (!canvas?.captureStream) return showToast('No <canvas> found'); const rec = new MediaRecorder(canvas.captureStream(30), { mimeType: 'video/webm' }), chunks = []; rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); }; rec.onstop = () => { downloadBlob(new Blob(chunks, { type: 'video/webm' }), `anim-${Date.now()}.webm`); $('recordCanvasBtn').textContent = '🎬 Record (5s)'; }; rec.start(); $('recordCanvasBtn').textContent = '⏺ Recording...'; setTimeout(() => rec.stop(), 5000); } catch (e) { showToast(e.message); }
+    try { const canvas = frame.contentDocument?.querySelector('canvas'); if (!canvas?.captureStream) return showToast('No <canvas> found'); const rec = new MediaRecorder(canvas.captureStream(30), { mimeType: 'video/webm' }), ch = []; rec.ondataavailable = (e) => { if (e.data.size) ch.push(e.data); }; rec.onstop = () => { downloadBlob(new Blob(ch, { type: 'video/webm' }), `anim-${Date.now()}.webm`); $('recordCanvasBtn').textContent = '🎬 Record'; }; rec.start(); $('recordCanvasBtn').textContent = '⏺ 5s...'; setTimeout(() => rec.stop(), 5000); } catch (e) { showToast(e.message); }
   };
   $('svgPngBtn').onclick = () => {
-    const m = $('artifactInput').value.match(/<svg[\s\S]*?<\/svg>/i); if (!m) return showToast('No <svg> found');
-    const url = URL.createObjectURL(new Blob([m[0]], { type: 'image/svg+xml;charset=utf-8' })), img = new Image();
-    img.onload = () => { const c = document.createElement('canvas'); c.width = (img.width || 512) * 2; c.height = (img.height || 512) * 2; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); c.toBlob((b) => downloadBlob(b, `svg-${Date.now()}.png`), 'image/png'); URL.revokeObjectURL(url); }; img.src = url;
+    const m = $('artifactInput').value.match(/<svg[\s\S]*?<\/svg>/i); if (!m) return showToast('No <svg>');
+    const u = URL.createObjectURL(new Blob([m[0]], { type: 'image/svg+xml;charset=utf-8' })), img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'); c.width = (img.width || 512) * 2; c.height = (img.height || 512) * 2; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); c.toBlob((b) => downloadBlob(b, `svg-${Date.now()}.png`), 'image/png'); URL.revokeObjectURL(u); }; img.src = u;
   };
 
   $('copyStandaloneLogicBtn').onclick = () => { navigator.clipboard.writeText(LOGIC_AND_PROTOCOL); showToast('Copied'); };
   $('runPyBtn').onclick = async () => {
     const out = $('pyOutput'), dl = $('pyDownloads'); out.classList.remove('hidden'); dl.innerHTML = '';
     try {
-      if (!pyodideInst) { $('pyStatus').textContent = 'Loading Python...'; await need('pyodide'); pyodideInst = await window.loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/' }); try { pyodideInst.FS.mkdirTree('/workspace'); } catch {} $('pyStatus').textContent = 'Python ready'; }
+      if (!pyodideInst) { $('pyStatus').textContent = 'Loading Python...'; await ensureLibs('pyodide'); pyodideInst = await window.loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/' }); try { pyodideInst.FS.mkdirTree('/workspace'); } catch {} $('pyStatus').textContent = 'Python ready'; }
       if (loadedXlsx?.buffer) pyodideInst.FS.writeFile('/workspace/' + loadedXlsx.name, new Uint8Array(loadedXlsx.buffer));
       const logs = []; pyodideInst.setStdout({ batched: (s) => logs.push(s) }); pyodideInst.setStderr({ batched: (s) => logs.push('[ERR] ' + s) });
       const code = $('pyInput').value; await pyodideInst.loadPackagesFromImports(code); const res = await pyodideInst.runPythonAsync(code); if (res !== undefined) logs.push(String(res));
@@ -793,14 +856,14 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) { out.textContent = 'Error: ' + e.message; }
   };
   $('runDiffBtn').onclick = async () => {
-    await need('diff'); const d = $('diffOut'); d.classList.remove('hidden'); d.innerHTML = '';
+    await ensureLibs('diff'); const d = $('diffOut'); d.classList.remove('hidden'); d.innerHTML = '';
     window.Diff.diffLines($('diffOld').value, $('diffNew').value).forEach((part) => { const s = document.createElement('div'); s.className = part.added ? 'diff-add' : part.removed ? 'diff-rem' : ''; s.textContent = (part.added ? '+ ' : part.removed ? '- ' : '  ') + part.value; d.appendChild(s); });
   };
   $('jsonPrettyBtn').onclick = () => { try { $('jsonInput').value = JSON.stringify(JSON.parse($('jsonInput').value), null, 2); showToast('Valid JSON'); } catch (e) { showToast(e.message); } };
-  $('jsonMinBtn').onclick = () => { try { $('jsonInput').value = JSON.stringify(JSON.parse($('jsonInput').value)); } catch (e) { showToast('Invalid JSON'); } };
-  $('jsonToYamlBtn').onclick = async () => { await need('yaml'); try { $('jsonInput').value = window.jsyaml.dump(JSON.parse($('jsonInput').value)); } catch (e) { showToast(e.message); } };
-  $('yamlToJsonBtn').onclick = async () => { await need('yaml'); try { $('jsonInput').value = JSON.stringify(window.jsyaml.load($('jsonInput').value), null, 2); } catch (e) { showToast(e.message); } };
-  $('makeQrBtn').onclick = async () => { await need('qrcode'); const val = $('qrInput').value.trim(), box = $('qrBox'); if (!val) return; box.innerHTML = ''; box.classList.remove('hidden'); new window.QRCode(box, { text: val, width: 180, height: 180 }); };
+  $('jsonMinBtn').onclick = () => { try { $('jsonInput').value = JSON.stringify(JSON.parse($('jsonInput').value)); } catch { showToast('Invalid JSON'); } };
+  $('jsonToYamlBtn').onclick = async () => { await ensureLibs('yaml'); try { $('jsonInput').value = window.jsyaml.dump(JSON.parse($('jsonInput').value)); } catch (e) { showToast(e.message); } };
+  $('yamlToJsonBtn').onclick = async () => { await ensureLibs('yaml'); try { $('jsonInput').value = JSON.stringify(window.jsyaml.load($('jsonInput').value), null, 2); } catch (e) { showToast(e.message); } };
+  $('makeQrBtn').onclick = async () => { const v = $('qrInput').value.trim(), b = $('qrBox'); if (!v) return; await ensureLibs('qr'); b.innerHTML = ''; b.classList.remove('hidden'); new window.QRCode(b, { text: v, width: 180, height: 180 }); };
   $('b64EncBtn').onclick = () => { $('b64Input').value = btoa(unescape(encodeURIComponent($('b64Input').value))); };
   $('b64DecBtn').onclick = () => { try { $('b64Input').value = decodeURIComponent(escape(atob($('b64Input').value.trim()))); } catch { showToast('Invalid Base64'); } };
   initPdfStudio();
