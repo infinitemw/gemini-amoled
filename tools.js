@@ -464,8 +464,7 @@ async function excelToPdfDirect() {
     for (let sIdx = 0; sIdx < wb.worksheets.length; sIdx++) {
       const ws = wb.worksheets[sIdx], isRTL = !!ws.views?.[0]?.rightToLeft;
       const orient = ws.pageSetup?.orientation === 'landscape' ? 'landscape' : (ws.pageSetup?.orientation === 'portrait' ? 'portrait' : mainOrient);
-      const targetPxW = orient === 'landscape' ? 1080 : 755;
-      const pageH = orient === 'landscape' ? 715 : 1035;
+      const targetPxW = orient === 'landscape' ? 1080 : 755, pageH = orient === 'landscape' ? 715 : 1035;
 
       let minR = 1, minC = 1, maxR = 1, maxC = 1, hasContent = false;
       const paMatch = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec((ws.pageSetup?.printArea || '').split(',')[0].trim());
@@ -500,8 +499,7 @@ async function excelToPdfDirect() {
           if (!imgByRow.has(r1)) imgByRow.set(r1, []);
           imgByRow.get(r1).push(meta);
           for (let rr = r1; rr <= r2; rr++) imgCoveredRows.add(rr);
-          hasContent = true;
-          if (r1 > maxR) maxR = r1;
+          hasContent = true; if (r1 > maxR) maxR = r1;
         }
       } catch {}
 
@@ -530,7 +528,7 @@ async function excelToPdfDirect() {
         renderedSet.add(r);
       }
 
-      const mergeMap = new Map(), skipSet = new Set();
+      const mergeMap = new Map(), skipSet = new Set(), mergeSpanEnd = new Map();
       (ws.model?.merges || []).forEach((m) => {
         const mt = m.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/); if (!mt) return;
         const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
@@ -539,53 +537,92 @@ async function excelToPdfDirect() {
         const visRows = [];
         for (let rr = sr1; rr <= er2; rr++) if (renderedSet.has(rr)) visRows.push(rr);
         if (!visRows.length) return;
-        const firstR = visRows[0];
+        const firstR = visRows[0], lastR = visRows[visRows.length - 1];
         mergeMap.set(`${firstR}:${sc1}`, { rs: visRows.length, cs: ec2 - sc1 + 1 });
+        if (lastR > firstR) mergeSpanEnd.set(firstR, Math.max(mergeSpanEnd.get(firstR) || firstR, lastR));
         for (const rr of visRows) for (let cc = sc1; cc <= ec2; cc++) if (rr !== firstR || cc !== sc1) skipSet.add(`${rr}:${cc}`);
       });
+
+      const rowMeta = new Map();
+      for (let r = minR; r <= maxR; r++) {
+        if (!renderedSet.has(r)) continue;
+        let hasB = false, strongTop = false, isBanner = false;
+        const rowObj = ws.getRow(r);
+        for (const vc of visibleCols) {
+          const cell = rowObj.getCell(vc.c), b = cell.border;
+          if (b && (b.top || b.bottom || b.left || b.right)) {
+            hasB = true;
+            if (b.top && ['medium', 'thick', 'double'].includes(b.top.style)) strongTop = true;
+          }
+          const mg = mergeMap.get(`${r}:${vc.c}`);
+          if (mg && mg.cs >= 3 && cell.fill?.type === 'pattern') isBanner = true;
+        }
+        rowMeta.set(r, { hasB, strongTop: strongTop || isBanner });
+      }
+
+      const groups = []; let cur = null, activeMergeEnd = 0, prevR = -1;
+      for (let r = minR; r <= maxR; r++) {
+        const hasImg = imgByRow.has(r), inRows = renderedSet.has(r);
+        if (!hasImg && !inRows) continue;
+        const meta = rowMeta.get(r) || { hasB: false, strongTop: false };
+        const canBreak = r > activeMergeEnd;
+        const prevMeta = prevR > 0 ? (rowMeta.get(prevR) || { hasB: false }) : { hasB: false };
+        const needNew = !cur || hasImg || (canBreak && (r !== prevR + 1 || meta.hasB !== prevMeta.hasB || (cur.rows.length >= 4 && meta.strongTop)));
+        if (needNew) { cur = { rows: [], hasB: meta.hasB, hasImg: hasImg }; groups.push(cur); }
+        cur.rows.push(r);
+        if (meta.hasB) cur.hasB = true;
+        if (hasImg) cur.hasImg = true;
+        if (mergeSpanEnd.has(r)) activeMergeEnd = Math.max(activeMergeEnd, mergeSpanEnd.get(r));
+        if (inRows) prevR = r;
+      }
 
       const buildTable = (sc) => {
         const ratioSc = Math.min(1, sc / baseScale);
         let tbl = `<table class="xl-sheet" dir="${isRTL ? 'rtl' : 'ltr'}"><colgroup>`;
         visibleCols.forEach((vc) => { tbl += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
-        tbl += `</colgroup><tbody>`;
-        for (let r = minR; r <= maxR; r++) {
-          if (imgByRow.has(r)) {
-            const imgCapH = (renderedSet.size <= 8 ? pageH * 0.85 : pageH * 0.56) * ratioSc;
-            imgByRow.get(r).forEach((im) => {
-              const rImg = Math.min((targetPxW * 0.96) / im.w, imgCapH / im.h, 1.15);
-              tbl += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${im.src}" style="width:${Math.round(im.w * rImg)}px;height:${Math.round(im.h * rImg)}px;"></td></tr>`;
-            });
-          }
-          if (!renderedSet.has(r)) continue;
-          const rowObj = ws.getRow(r), trH = rowObj.height ? `height:${(rowObj.height * 1.25 * sc).toFixed(1)}px;` : '';
-          tbl += `<tr style="${trH}">`;
-          for (const vc of visibleCols) {
-            const c = vc.c; if (skipSet.has(`${r}:${c}`)) continue;
-            const cell = rowObj.getCell(c), mg = mergeMap.get(`${r}:${c}`), rf = resolveCellFormula(ws, cell);
-            let val = '';
-            if (rf) {
-              let calc = rf.result;
-              if (hf && rf.formula && rf.formula !== 'SHARED') { try { const hv = hf.getCellValue({ sheet: hf.getSheetId(ws.name), col: c - 1, row: r - 1 }); if (hv !== null && hv !== undefined && typeof hv !== 'object') calc = hv; } catch {} }
-              val = calc ?? '';
-            } else if (cell.value !== null && cell.value !== undefined) {
-              if (typeof cell.value === 'object' && Array.isArray(cell.value.richText)) val = cell.value.richText.map((t) => t.text || '').join('');
-              else if (typeof cell.value === 'object') val = cell.value.result ?? cell.value.text ?? '';
-              else val = cell.value;
+        tbl += `</colgroup>`;
+        groups.forEach((g) => {
+          const keep = g.hasB && !g.hasImg && g.rows.length >= 2 && g.rows.length <= 15;
+          tbl += `<tbody class="${keep ? 'xl-keep' : ''}">`;
+          for (const r of g.rows) {
+            if (imgByRow.has(r)) {
+              const imgCapH = (renderedSet.size <= 8 ? pageH * 0.85 : pageH * 0.56) * ratioSc;
+              imgByRow.get(r).forEach((im) => {
+                const rImg = Math.min((targetPxW * 0.96) / im.w, imgCapH / im.h, 1.15);
+                tbl += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${im.src}" style="width:${Math.round(im.w * rImg)}px;height:${Math.round(im.h * rImg)}px;"></td></tr>`;
+              });
             }
-            if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) val = val.toLocaleString('en-US');
-            const strVal = String(val), isShort = !strVal.includes(' ') && strVal.length <= 16;
-            const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '', fg = argbToCss(cell.font?.color?.argb, '#000000');
-            const fPx = Math.max(6.5, (cell.font?.size || 11) * 1.25 * sc).toFixed(1);
-            const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
-            const wrapCss = isShort ? 'white-space:nowrap;overflow-wrap:normal;' : 'overflow-wrap:break-word;';
-            const pad = Math.max(0.5, 1.4 * ratioSc).toFixed(1);
-            const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${cell.font?.bold ? 700 : 400};font-size:${fPx}px;text-align:${cell.alignment?.horizontal || (isRTL ? 'right' : 'left')};padding:${pad}px 3px;line-height:1.25;${wrapCss}`;
-            tbl += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+            if (!renderedSet.has(r)) continue;
+            const rowObj = ws.getRow(r), trH = rowObj.height ? `height:${(rowObj.height * 1.25 * sc).toFixed(1)}px;` : '';
+            tbl += `<tr style="${trH}">`;
+            for (const vc of visibleCols) {
+              const c = vc.c; if (skipSet.has(`${r}:${c}`)) continue;
+              const cell = rowObj.getCell(c), mg = mergeMap.get(`${r}:${c}`), rf = resolveCellFormula(ws, cell);
+              let val = '';
+              if (rf) {
+                let calc = rf.result;
+                if (hf && rf.formula && rf.formula !== 'SHARED') { try { const hv = hf.getCellValue({ sheet: hf.getSheetId(ws.name), col: c - 1, row: r - 1 }); if (hv !== null && hv !== undefined && typeof hv !== 'object') calc = hv; } catch {} }
+                val = calc ?? '';
+              } else if (cell.value !== null && cell.value !== undefined) {
+                if (typeof cell.value === 'object' && Array.isArray(cell.value.richText)) val = cell.value.richText.map((t) => t.text || '').join('');
+                else if (typeof cell.value === 'object') val = cell.value.result ?? cell.value.text ?? '';
+                else val = cell.value;
+              }
+              if (typeof val === 'number' && cell.numFmt && cell.numFmt.includes('#,##0')) val = val.toLocaleString('en-US');
+              const strVal = String(val), isShort = !strVal.includes(' ') && strVal.length <= 16;
+              const bg = cell.fill?.type === 'pattern' ? argbToCss(cell.fill.fgColor?.argb, '') : '', fg = argbToCss(cell.font?.color?.argb, '#000000');
+              const fPx = Math.max(6.5, (cell.font?.size || 11) * 1.25 * sc).toFixed(1);
+              const bdr = (cell.border?.top || cell.border?.left || cell.border?.bottom || cell.border?.right) ? '1px solid #444' : 'none';
+              const wrapCss = isShort ? 'white-space:nowrap;overflow-wrap:normal;' : 'overflow-wrap:break-word;';
+              const pad = Math.max(0.5, 1.4 * ratioSc).toFixed(1);
+              const st = `background:${bg || 'transparent'};color:${fg};border:${bdr};font-weight:${cell.font?.bold ? 700 : 400};font-size:${fPx}px;text-align:${cell.alignment?.horizontal || (isRTL ? 'right' : 'left')};padding:${pad}px 3px;line-height:1.25;${wrapCss}`;
+              tbl += `<td${mg ? ` rowspan="${mg.rs}" colspan="${mg.cs}"` : ''} style="${st}">${strVal.replace(/</g, '&lt;').replace(/\n/g, '<br>')}</td>`;
+            }
+            tbl += `</tr>`;
           }
-          tbl += `</tr>`;
-        }
-        return tbl + `</tbody></table>`;
+          tbl += `</tbody>`;
+        });
+        return tbl + `</table>`;
       };
 
       let finalTbl = buildTable(baseScale);
@@ -594,7 +631,7 @@ async function excelToPdfDirect() {
       const realH = measureHost.scrollHeight, exactPages = realH / pageH;
       let targetPages = 0;
       if (ws.pageSetup?.fitToPage && ws.pageSetup?.fitToHeight >= 1 && exactPages > ws.pageSetup.fitToHeight) targetPages = ws.pageSetup.fitToHeight;
-      else if (exactPages > 1.0 && (exactPages - Math.floor(exactPages)) <= 0.48) targetPages = Math.floor(exactPages);
+      else if (exactPages > 1.0 && (exactPages - Math.floor(exactPages)) <= 0.45) targetPages = Math.floor(exactPages);
 
       if (targetPages >= 1) {
         let lo = 0.40, hi = 1.0, bestTbl = finalTbl;

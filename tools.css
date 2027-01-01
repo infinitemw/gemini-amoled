@@ -108,3 +108,5 @@ textarea { resize: vertical; line-height: 1.5; }
   .xl-sheet-wrap.land { page: xlLand; }
   .xl-break-after { break-after: page; page-break-after: always; }
 }
+
+.xl-keep { break-inside: avoid; page-break-inside: avoid; }
