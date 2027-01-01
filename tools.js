@@ -550,12 +550,12 @@ async function excelToPdfDirect() {
         const pg = pages[pIdx];
         const pageDiv = document.createElement('div');
         pageDiv.style.cssText = `width:${targetPxW}px;padding:12px;background:#fff;color:#000;font-family:Vazirmatn,Tahoma,sans-serif;`;
-        pageDiv.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${buildRowsHtml(sc, pg.r1, pg.r2, true)}</tbody></table>`;
+        pageDiv.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${rHtml}</tbody></table>`;
         host.innerHTML = '';
         host.appendChild(pageDiv);
 
-        const canvas = await window.html2canvas(pageDiv, { scale: 1.5, backgroundColor: '#ffffff', useCORS: true, logging: false });
-        const imgData = canvas.toDataURL('image/jpeg', 0.78);
+        const canvas = await window.html2canvas(pageDiv, { scale: 1.2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const imgData = canvas.toDataURL('image/jpeg', 0.68);
         const pageWmm = orient === 'landscape' ? 297 : 210, pageHmm = orient === 'landscape' ? 210 : 297;
         const margin = 4, availW = pageWmm - margin * 2, availH = pageHmm - margin * 2;
         const ratio = Math.min(availW / canvas.width, availH / canvas.height);
@@ -667,7 +667,7 @@ async function buildMdToPdfDirect() {
     const sc = document.createElement('canvas'); sc.width = canvas.width; sc.height = sliceH;
     sc.getContext('2d').drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
     if (pg++ > 0) pdf.addPage();
-    pdf.addImage(sc.toDataURL('image/jpeg', 0.78), 'JPEG', 4, 4, 202, (sliceH / canvas.width) * 202);
+    pdf.addImage(sc.toDataURL('image/jpeg', 0.68), 'JPEG', 4, 4, 202, (sliceH / canvas.width) * 202);
     sc.width = 0; sc.height = 0; y += sliceH;
   }
   canvas.width = 0; canvas.height = 0;
@@ -802,7 +802,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await lastPdfFile.arrayBuffer()) }).promise, pptx = new window.PptxGenJS();
     const vp1 = (await pdf.getPage(1)).getViewport({ scale: 1 }); pptx.defineLayout({ name: 'PDF', width: Math.min(56, vp1.width / 72), height: Math.min(56, vp1.height / 72) }); pptx.layout = 'PDF';
-    for (let p = 1; p <= Math.min(pdf.numPages, 35); p++) { const vp = (await pdf.getPage(p)).getViewport({ scale: 1.5 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await (await pdf.getPage(p)).render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; pptx.addSlide().addImage({ data: c.toDataURL('image/jpeg', 0.88), x: 0, y: 0, w: '100%', h: '100%' }); }
+    for (let p = 1; p <= Math.min(pdf.numPages, 35); p++) { const vp = (await pdf.getPage(p)).getViewport({ scale: 1.2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await (await pdf.getPage(p)).render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; pptx.addSlide().addImage({ data: c.toDataURL('image/jpeg', 0.88), x: 0, y: 0, w: '100%', h: '100%' }); }
     await pptx.writeFile({ fileName: lastPdfFile.name.replace(/\.pdf$/i, '.pptx') });
   };
 
@@ -1264,13 +1264,13 @@ excelToPdfDirect = async function () {
           let spanEnd = mergeBottomByTop.get(r) || r;
           let blockH = 0;
           for (let rr = r; rr <= spanEnd; rr++) blockH += (rowHMap.get(rr) || 0);
-          if (curEnd >= curStart && curH + blockH > pageMaxPxH && blockH <= pageMaxPxH * 0.95) {
+          if (curH > 0 && curEnd >= curStart && (curH + blockH > pageMaxPxH)) {
             pages.push({ r1: curStart, r2: curEnd, h: curH });
             curStart = r; curH = 0;
           }
           curEnd = spanEnd; curH += blockH; r = spanEnd + 1;
         }
-        if (curEnd >= curStart) pages.push({ r1: curStart, r2: curEnd, h: curH });
+        if (curH > 0 && curEnd >= curStart) pages.push({ r1: curStart, r2: curEnd, h: curH });
         return pages;
       };
 
@@ -1293,13 +1293,16 @@ excelToPdfDirect = async function () {
       for (let pIdx = 0; pIdx < pages.length; pIdx++) {
         totalBuiltPages++;
         btn.textContent = `⏳ S${sIdx + 1} P${pIdx + 1}/${pages.length}...`;
-        const pg = pages[pIdx], pageDiv = document.createElement('div');
+        const pg = pages[pIdx];
+        const rHtml = buildRowsHtml(sc, pg.r1, pg.r2, true);
+        if (!rHtml || !rHtml.trim()) continue;
+        const pageDiv = document.createElement('div');
         pageDiv.style.cssText = `width:${targetPxW}px;padding:12px;background:#fff;color:#000;font-family:Vazirmatn,Tahoma,sans-serif;`;
-        pageDiv.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${buildRowsHtml(sc, pg.r1, pg.r2, true)}</tbody></table>`;
+        pageDiv.innerHTML = `<table dir="${isRTL ? 'rtl' : 'ltr'}" style="width:100%;border-collapse:collapse;table-layout:fixed;">${colGroupHtml}<tbody>${rHtml}</tbody></table>`;
         host.innerHTML = ''; host.appendChild(pageDiv);
 
-        const canvas = await window.html2canvas(pageDiv, { scale: 1.5, backgroundColor: '#ffffff', useCORS: true, logging: false });
-        const imgData = canvas.toDataURL('image/jpeg', 0.78);
+        const canvas = await window.html2canvas(pageDiv, { scale: 1.2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const imgData = canvas.toDataURL('image/jpeg', 0.68);
         const pageWmm = orient === 'landscape' ? 297 : 210, pageHmm = orient === 'landscape' ? 210 : 297;
         const margin = 4, availW = pageWmm - margin * 2, availH = pageHmm - margin * 2;
         const ratio = Math.min(availW / canvas.width, availH / canvas.height);
