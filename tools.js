@@ -411,9 +411,40 @@ async function excelToPdfDirect() {
       } catch {}
     }
 
-    const decodeImg = (src) => new Promise((res) => {
+    const processSheetImg = (src, ext) => new Promise((res) => {
       const im = new Image();
-      im.onload = () => res({ src, w: im.naturalWidth || 600, h: im.naturalHeight || 400 });
+      im.onload = () => {
+        try {
+          const nw = im.naturalWidth || 600, nh = im.naturalHeight || 400;
+          const maxDim = 1400, scale = (nw > maxDim || nh > maxDim) ? (maxDim / Math.max(nw, nh)) : 1;
+          const w = Math.max(1, Math.round(nw * scale)), h = Math.max(1, Math.round(nh * scale));
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(im, 0, 0, w, h);
+          const data = ctx.getImageData(0, 0, w, h).data, step = (w * h > 400000) ? 2 : 1;
+          let minX = w, minY = h, maxX = -1, maxY = -1;
+          for (let y = 0; y < h; y += step) {
+            for (let x = 0; x < w; x += step) {
+              const i = (y * w + x) * 4;
+              if (data[i] < 244 || data[i + 1] < 244 || data[i + 2] < 244) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+              }
+            }
+          }
+          if (maxX > minX && maxY > minY) {
+            const pad = 8, cx = Math.max(0, minX - pad), cy = Math.max(0, minY - pad);
+            const cw = Math.min(w - cx, maxX - cx + pad + 1), ch = Math.min(h - cy, maxY - cy + pad + 1);
+            if (cw * ch < w * h * 0.92 || scale < 1) {
+              const c2 = document.createElement('canvas'); c2.width = cw; c2.height = ch;
+              c2.getContext('2d').drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
+              const outSrc = c2.toDataURL((ext === 'png' && cw < 950) ? 'image/png' : 'image/jpeg', 0.88);
+              c.width = c.height = c2.width = c2.height = 0;
+              return res({ src: outSrc, w: cw, h: ch });
+            }
+          }
+          c.width = c.height = 0; res({ src, w: nw, h: nh });
+        } catch { res({ src, w: im.naturalWidth || 600, h: im.naturalHeight || 400 }); }
+      };
       im.onerror = () => res({ src, w: 600, h: 400 });
       im.src = src;
     });
@@ -458,14 +489,17 @@ async function excelToPdfDirect() {
         if (!hasContent) { minR = 1; minC = 1; }
       }
 
-      const imgByRow = new Map();
+      const imgByRow = new Map(), imgCoveredRows = new Set();
       try {
         for (const im of (ws.getImages ? ws.getImages() : [])) {
-          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1, imgObj = wb.getImage(im.imageId);
+          const r1 = Math.floor(im.range?.tl?.nativeRow ?? im.range?.tl?.row ?? 0) + 1;
+          const r2 = Math.ceil(im.range?.br?.nativeRow ?? im.range?.br?.row ?? r1) + 1;
+          const imgObj = wb.getImage(im.imageId);
           if (!imgObj?.buffer) continue;
-          const meta = await decodeImg(`data:${imgObj.extension === 'png' ? 'image/png' : 'image/jpeg'};base64,${bufToBase64(imgObj.buffer)}`);
+          const meta = await processSheetImg(`data:${imgObj.extension === 'png' ? 'image/png' : 'image/jpeg'};base64,${bufToBase64(imgObj.buffer)}`, imgObj.extension);
           if (!imgByRow.has(r1)) imgByRow.set(r1, []);
           imgByRow.get(r1).push(meta);
+          for (let rr = r1; rr <= r2; rr++) imgCoveredRows.add(rr);
           hasContent = true;
           if (r1 > maxR) maxR = r1;
         }
@@ -473,17 +507,27 @@ async function excelToPdfDirect() {
 
       if (!hasContent) continue;
 
-      while (maxR > minR && !imgByRow.has(maxR)) {
-        const rowObj = ws.getRow(maxR);
-        let rowHasVal = false;
-        if (!rowObj.hidden) {
-          for (let c = minC; c <= maxC; c++) {
-            const cell = rowObj.getCell(c), v = cell.isMerged && cell.master ? cell.master.value : cell.value;
-            if (v !== null && v !== undefined && String(v).trim() !== '') { rowHasVal = true; break; }
-          }
+      const rowHasText = (r) => {
+        const rowObj = ws.getRow(r);
+        if (rowObj.hidden) return false;
+        for (let c = minC; c <= maxC; c++) {
+          if (ws.getColumn(c).hidden) continue;
+          const cell = rowObj.getCell(c), v = cell.isMerged && cell.master ? cell.master.value : cell.value;
+          if (v !== null && v !== undefined && String(v).trim() !== '') return true;
         }
-        if (rowHasVal) break;
-        maxR--;
+        return false;
+      };
+      while (maxR > minR && !imgByRow.has(maxR) && !rowHasText(maxR)) maxR--;
+
+      const visibleCols = []; let totalW = 0;
+      for (let c = minC; c <= maxC; c++) { if (ws.getColumn(c).hidden) continue; const w = ws.getColumn(c).width || 10; visibleCols.push({ c, w }); totalW += w; }
+      const baseScale = Math.min(1.12, targetPxW / Math.max(200, totalW * 7.6));
+
+      const renderedSet = new Set();
+      for (let r = minR; r <= maxR; r++) {
+        if (ws.getRow(r).hidden) continue;
+        if (imgCoveredRows.has(r) && !rowHasText(r)) continue;
+        renderedSet.add(r);
       }
 
       const mergeMap = new Map(), skipSet = new Set();
@@ -492,13 +536,13 @@ async function excelToPdfDirect() {
         const c1 = colToNum(mt[1]), r1 = +mt[2], c2 = colToNum(mt[3]), r2 = +mt[4];
         if (r2 < minR || r1 > maxR || c2 < minC || c1 > maxC) return;
         const sr1 = Math.max(r1, minR), sc1 = Math.max(c1, minC), er2 = Math.min(r2, maxR), ec2 = Math.min(c2, maxC);
-        mergeMap.set(`${sr1}:${sc1}`, { rs: er2 - sr1 + 1, cs: ec2 - sc1 + 1 });
-        for (let rr = sr1; rr <= er2; rr++) for (let cc = sc1; cc <= ec2; cc++) if (rr !== sr1 || cc !== sc1) skipSet.add(`${rr}:${cc}`);
+        const visRows = [];
+        for (let rr = sr1; rr <= er2; rr++) if (renderedSet.has(rr)) visRows.push(rr);
+        if (!visRows.length) return;
+        const firstR = visRows[0];
+        mergeMap.set(`${firstR}:${sc1}`, { rs: visRows.length, cs: ec2 - sc1 + 1 });
+        for (const rr of visRows) for (let cc = sc1; cc <= ec2; cc++) if (rr !== firstR || cc !== sc1) skipSet.add(`${rr}:${cc}`);
       });
-
-      const visibleCols = []; let totalW = 0;
-      for (let c = minC; c <= maxC; c++) { if (ws.getColumn(c).hidden) continue; const w = ws.getColumn(c).width || 10; visibleCols.push({ c, w }); totalW += w; }
-      const baseScale = Math.min(1.12, targetPxW / Math.max(200, totalW * 7.6));
 
       const buildTable = (sc) => {
         const ratioSc = Math.min(1, sc / baseScale);
@@ -506,17 +550,15 @@ async function excelToPdfDirect() {
         visibleCols.forEach((vc) => { tbl += `<col style="width:${((vc.w / (totalW || 1)) * 100).toFixed(2)}%">`; });
         tbl += `</colgroup><tbody>`;
         for (let r = minR; r <= maxR; r++) {
-          const rowObj = ws.getRow(r);
-          if (rowObj.hidden && !imgByRow.has(r)) continue;
           if (imgByRow.has(r)) {
-            const imgCapH = (maxR - minR <= 6 ? pageH * 0.88 : pageH * 0.68) * ratioSc;
+            const imgCapH = (renderedSet.size <= 8 ? pageH * 0.85 : pageH * 0.56) * ratioSc;
             imgByRow.get(r).forEach((im) => {
-              const rImg = Math.min((targetPxW * 0.96) / im.w, imgCapH / im.h, 1.25);
+              const rImg = Math.min((targetPxW * 0.96) / im.w, imgCapH / im.h, 1.15);
               tbl += `<tr style="break-inside:avoid;"><td colspan="${visibleCols.length}" class="xl-img-wrap"><img src="${im.src}" style="width:${Math.round(im.w * rImg)}px;height:${Math.round(im.h * rImg)}px;"></td></tr>`;
             });
           }
-          if (rowObj.hidden) continue;
-          const trH = rowObj.height ? `height:${(rowObj.height * 1.25 * sc).toFixed(1)}px;` : '';
+          if (!renderedSet.has(r)) continue;
+          const rowObj = ws.getRow(r), trH = rowObj.height ? `height:${(rowObj.height * 1.25 * sc).toFixed(1)}px;` : '';
           tbl += `<tr style="${trH}">`;
           for (const vc of visibleCols) {
             const c = vc.c; if (skipSet.has(`${r}:${c}`)) continue;
